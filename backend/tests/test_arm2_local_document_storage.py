@@ -180,8 +180,9 @@ with TestClient(app) as c:
     assert c.post("/api/auth/login", json={"login": "document-admin", "password": "document-test-password"}).status_code == 200
     assert c.get(sys.argv[1]).content == b"%PDF-1.4\\nfirst\\n%%EOF\\n"
 """
-        run([executable, "-c", script, file_path(url, revision2, revision2["files"][0]) + "/download"],
-            cwd=Path(__file__).parents[1], check=True, timeout=45, capture_output=True)
+        reopened = run([executable, "-c", script, file_path(url, revision2, revision2["files"][0]) + "/download"],
+                       cwd=Path(__file__).parents[1], timeout=45, capture_output=True)
+        assert reopened.returncode == 0, reopened.stderr.decode(errors="replace")
 
 
 @requires_posix
@@ -192,10 +193,12 @@ def test_local_legacy_questionnaire_roundtrip(local_qa):
     from test_arm2_questionnaire_workflow import transport
 
     client, db, _, _, _, root = local_qa
-    doc_kind(client, "Карточка предприятия", "CP")
+    kind = doc_kind(client, "Карточка предприятия", "CP")
     office = pdf("original B5 partner document")
     book = workbook({"B5": "ООО", "B12": "Synthetic LOCAL CP", "B27": "ДА", "B28": "original.pdf"})
-    draft = choose(client, upload(client, transport(book, {"original.pdf": office}), True), cp_target="new")
+    draft = choose(client, upload(client, transport(book, {"original.pdf": office}), True),
+                   cp_target="new", cp_fields=["type", "name"],
+                   documents={"company": {"kind_id": kind, "accept": True}})
     receipt, body = apply(client, draft)
     assert apply(client, draft, body=body)[0] == receipt
     row = db.scalars(select(DocumentFile)).one()
