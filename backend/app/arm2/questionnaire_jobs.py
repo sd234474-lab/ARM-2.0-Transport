@@ -153,7 +153,7 @@ def run_apply(database, job, report):
             with Session(database) as check:
                 if receipt_for(check, job):
                     return None
-            if isinstance(error, store.QuestionnaireDiskUnavailable):
+            if isinstance(error, store.QuestionnaireStorageUnavailable):
                 return {'code': 'STORAGE', 'message': str(error), 'retryable': True, 'can_save_without_documents': True}
             if isinstance(error, files.StorageUnavailable):
                 return {'code': 'ATTACHMENT', 'message': str(error), 'retryable': False}

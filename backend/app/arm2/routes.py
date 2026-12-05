@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -14,6 +15,7 @@ from app.arm2.counterparty_store import create_counterparty, update_counterparty
 from app.arm2.deletion_cleanup import clean_job
 from app.arm2.deletion_routes import router as deletion_router
 from app.arm2.deletion_service import CLEANUP, deletion_history_allowed
+from app.arm2.document_file_storage import validate_local_storage
 from app.arm2.document_kind_models import DocumentKind
 from app.arm2.document_kind_store import create_document_kind, update_document_kind
 from app.arm2.document_models import Document
@@ -75,8 +77,15 @@ from app.auth import CurrentUser, Db, check_permission, require_permission
 from app.models import User
 from app.permissions import Permission
 
-router = APIRouter(prefix="/api/arm2", tags=["arm2"],
-                   lifespan=operation_lifespan({APPLY_OPERATION: apply_job, CLEANUP: clean_job}))
+
+@asynccontextmanager
+async def arm2_lifespan(application):
+    validate_local_storage()
+    async with operation_lifespan({APPLY_OPERATION: apply_job, CLEANUP: clean_job})(application):
+        yield
+
+
+router = APIRouter(prefix="/api/arm2", tags=["arm2"], lifespan=arm2_lifespan)
 router.include_router(deletion_router)
 router.include_router(read_router)  # Static /search paths precede legacy /{id} routes.
 router.include_router(questionnaire_router)

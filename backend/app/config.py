@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     max_ca_bundle: str | None = None
     max_webhook_secret: str = ""
     arm2_table_signing_key: str = ""
+    arm2_document_storage_provider: Literal["YANDEX_DISK", "LOCAL"] = "YANDEX_DISK"
+    arm2_document_local_root: Path | None = None
     max_download_hosts: str = "max.ru,max.com,okcdn.ru,mycdn.me,userapi.com"
     yandex_disk_token: str = ""
     yandex_disk_root: str = "MAX_PHOTOS"
@@ -97,6 +99,16 @@ class Settings(BaseSettings):
             raise ValueError("Disk roots must be separate top-level folder names")
         if len({value.casefold() for value in roots}) != len(roots):
             raise ValueError("Photo, exchange, training and spam folders must be distinct")
+        if self.arm2_document_storage_provider == "LOCAL":
+            if self.app_env != "test" or self.organizations_enabled:
+                raise ValueError("LOCAL document storage requires an isolated, single-tenant test environment")
+            root = self.arm2_document_local_root
+            data = self.data_dir.absolute()
+            if (
+                root is None or not root.is_absolute() or ".." in root.parts or root == root.parent
+                or root.is_relative_to(data) or data.is_relative_to(root)
+            ):
+                raise ValueError("LOCAL document storage requires a separate absolute directory")
         return self
 
 

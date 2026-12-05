@@ -36,7 +36,7 @@ export function QuestionnaireExport({cpId}:{cpId:string}) {
       <button disabled={!!busy} onClick={()=>void exporting('xlsx')}>Выгрузить анкету XLSX</button>
       <button disabled={!!busy} onClick={()=>void exporting('zip')}>Выгрузить ZIP с текущими документами</button>
     </div>
-    <div role="status">{(busy||ready)&&<p>{busy==='zip'?'Собираем ZIP и проверяем оригиналы на Яндекс.Диске…':busy==='xlsx'?'Подготавливаем анкету XLSX…':ready}</p>}</div>
+    <div role="status">{(busy||ready)&&<p>{busy==='zip'?'Собираем ZIP и проверяем доступность оригиналов…':busy==='xlsx'?'Подготавливаем анкету XLSX…':ready}</p>}</div>
     <ErrorMessage error={error}/>{error instanceof ApiError&&typeof error.detail==='string'&&<p role="alert">{error.detail}</p>}
     {!busy&&missing.length>0&&<div role="alert">
       <p>Полный ZIP не сформирован. АРМ не смог получить указанные оригиналы. Можно повторить выгрузку или отдельно подтвердить выдачу ZIP без этих файлов.</p>
@@ -284,8 +284,8 @@ function QuestionnaireWorkspace({can}:{can:Can}) {
     {draft?.status==='OPEN'&&c&&<section aria-label="Сверка анкеты"><div className="arm2-questionnaire-line"><span role="status">Черновик сохранён на сервере</span><button disabled={busy||accepting||checking} onClick={()=>void open()}>Повторно открыть сверку</button><button disabled={busy||accepting||checking||finishing} onClick={()=>void cancel()}>{draft.documents_pending?'Отказаться от дозагрузки документов':'Отклонить загрузку целиком'}</button></div><details><summary>Технические сведения загрузки</summary>{draft.id} · Редакция {draft.revision} · Заполнение {c.filled_date||'Не указано'} · Загрузка {c.uploaded_at}</details>{c.warnings.map((w,i)=><p role="alert" key={i}>{w}</p>)}
       {retry&&<p role="alert">Повторно откройте сверку перед изменением решений.</p>}
       {failure&&!storageFailure&&!checking&&<div role="alert"><strong>Приёмка остановлена</strong><p>{failure.message}. Изменения этой попытки не сохранены.</p>{failure.retryable&&connection!=='unconfirmed'&&<button disabled={busy} onClick={()=>void apply(current?.without_documents)}>Повторить приёмку</button>}</div>}
-      {storageFailure&&<dialog ref={storageDialog} className="arm2-storage-dialog" aria-labelledby="arm2-storage-title" onCancel={e=>{e.preventDefault();if(!busy)returnToReview();}}><section role="alert" aria-label="Яндекс.Диск недоступен">
-        <h3 id="arm2-storage-title">Не удалось сохранить документы на Яндекс.Диск</h3>
+      {storageFailure&&<dialog ref={storageDialog} className="arm2-storage-dialog" aria-labelledby="arm2-storage-title" onCancel={e=>{e.preventDefault();if(!busy)returnToReview();}}><section role="alert" aria-label="Хранилище документов недоступно">
+        <h3 id="arm2-storage-title">Не удалось сохранить документы в хранилище</h3>
         <p>{failure?.message}. Выбранные данные и документы не сохранены.</p>
         <p>Можно повторить попытку или сохранить выбранные данные без документов. Вложения останутся в черновике для последующей загрузки.</p>
         <button disabled={busy} onClick={()=>void apply(false)}>Повторить сохранение с документами</button>

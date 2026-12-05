@@ -103,7 +103,7 @@ def translated(db, operation, *, questionnaire_apply=False):
         raise HTTPException(409, 'Версии, права или уникальные связи изменены. Весь выбранный набор не сохранён; откройте сверку заново') from None
     except files.StorageUnavailable as error:
         rollback(db)
-        if questionnaire_apply and isinstance(error, store.QuestionnaireDiskUnavailable):
+        if questionnaire_apply and isinstance(error, store.QuestionnaireStorageUnavailable):
             raise HTTPException(503, {'code': 'QUESTIONNAIRE_STORAGE_UNAVAILABLE',
                 'message': str(error), 'can_save_without_documents': True}) from None
         raise HTTPException(503, str(error)) from None
