@@ -1,4 +1,4 @@
-"""Private runtime paths, content verification and the existing Disk provider."""
+"""Protected DOCUMENT originals and the shared contract for their physical storage."""
 
 import hashlib
 import math
@@ -10,13 +10,16 @@ import struct
 import time
 import unicodedata
 import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Protocol, TypedDict
 
 import olefile
 from PIL import Image
 
 from app.arm2.ids import is_canonical_id
 from app.config import settings
-from app.integrations import YandexDisk
+from app.integrations import YandexDocumentStorage
 
 MAX_FILES = 32
 STAGE_SECONDS = 7200
@@ -30,22 +33,67 @@ PRESETS = tuple(NAMING_TEMPLATES)
 MISSING_NAME_VALUE = "НЕТ ДАННЫХ"
 MISSING_CALIBRATION_VOLUME = "НЕТ ОБЪЕМА"
 CURRENT_REVISION = object()
+LOCAL_DOCUMENT_ROOT = "disk:/arm2-local-origins-v1"
 
 
 class StorageUnavailable(RuntimeError):
     """Safe to expose: never wrap a provider URL, token, or private path."""
 
 
-def storage():
-    return YandexDisk()
+class OriginalMetadata(TypedDict):
+    type: str
+    sha256: str
+    size: int
+
+
+class DocumentStorage(Protocol):
+    def metadata(self, ref: str) -> OriginalMetadata | None: ...
+
+    def upload(self, path: Path, ref: str, digest: str) -> None: ...
+
+    def download_document(self, ref: str, target: Path, digest: str, size: int) -> None: ...
+
+    def trash_exchange_file(self, ref: str, digest: str) -> None: ...
+
+
+def storage() -> DocumentStorage:
+    cfg = settings()
+    if cfg.arm2_document_storage_provider == "LOCAL":
+        from app.arm2.document_local_storage import LocalDocumentStorage
+
+        return LocalDocumentStorage(cfg.arm2_document_local_root, LOCAL_DOCUMENT_ROOT)
+    return YandexDocumentStorage()
+
+
+def validate_local_storage():
+    """Reject enabling LOCAL on a database with accepted originals from another provider."""
+    if settings().arm2_document_storage_provider != "LOCAL":
+        return
+
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from app.arm2.document_file_models import DocumentFile
+    from app.db import engine
+
+    storage()  # Check that the selected runtime supports safe LOCAL filesystem operations.
+    with Session(engine()) as db:
+        if db.scalar(select(DocumentFile.id).where(
+            ~DocumentFile.storage_ref.startswith(LOCAL_DOCUMENT_ROOT + "/", autoescape=True)
+        ).limit(1)) is not None:
+            raise StorageUnavailable("В базе уже есть оригиналы другого поставщика; требуется миграция")
 
 
 def document_root():
+    if settings().arm2_document_storage_provider == "LOCAL":
+        return LOCAL_DOCUMENT_ROOT
     value = os.environ.get("ARM2_DOCUMENT_DISK_ROOT", "")
     parts = value.removeprefix("disk:/").split("/")
     if not value or any(not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", part) for part in parts):
         raise StorageUnavailable("Отдельный корень документов не настроен")
     root = "disk:/" + "/".join(parts)
+    if root.casefold() == LOCAL_DOCUMENT_ROOT or root.casefold().startswith(LOCAL_DOCUMENT_ROOT + "/"):
+        raise StorageUnavailable("Корень зарезервирован для локального хранилища документов")
     cfg = settings()
     for other in [cfg.yandex_disk_root, cfg.exchange_folder, cfg.training_folder, cfg.spam_folder]:
         other = "disk:/" + other.removeprefix("disk:").strip("/")
@@ -53,6 +101,16 @@ def document_root():
         if a == b or a.startswith(b + "/") or b.startswith(a + "/"):
             raise StorageUnavailable("Корень документов пересекается с другим хранилищем")
     return root
+
+
+def original_parts(ref: str, root: str) -> list[str]:
+    prefix = root + "/"
+    if not ref.startswith(prefix):
+        raise StorageUnavailable("Оригинал вне настроенного защищённого корня документов")
+    parts = ref[len(prefix):].split("/")
+    if len(parts) < 3 or any(part in {"", ".", ".."} or any(c in part for c in ("\\", "\0", ":")) for part in parts):
+        raise StorageUnavailable("Путь оригинала не прошёл проверку")
+    return parts
 
 
 def zone():
@@ -301,8 +359,6 @@ def verified_download_name(name, path):
 
 def prepare_original(path, *, file_id, namespace, name, original_upload_name, generated_bundle=False):
     """Private publication plan shared by document processes; never accepts a remote URL."""
-    from types import SimpleNamespace
-
     if not re.fullmatch(r"[0-9a-f-]{36}", namespace):
         raise ValueError("Invalid publication namespace")
     if generated_bundle:
@@ -323,49 +379,74 @@ def prepare_original(path, *, file_id, namespace, name, original_upload_name, ge
             "extension": extension, "generated_bundle": generated_bundle, "token": token}
 
 
+def matches_original(file, meta):
+    return bool(meta and (meta.get("type"), meta.get("sha256"), meta.get("size")) == (
+        "file", file.sha256, file.size
+    ))
+
+
+def verify_remote(file, provider=None):
+    try:
+        original_parts(file.storage_ref, document_root())
+        return matches_original(file, (provider or storage()).metadata(file.storage_ref))
+    except Exception:
+        return False
+
+
+def upload_original(file, path, provider=None):
+    original_parts(file.storage_ref, document_root())
+    try:
+        if path.stat().st_size != file.size:
+            raise OSError()
+        provider = provider or storage()
+        provider.upload(path, file.storage_ref, file.sha256)
+    except Exception:
+        raise StorageUnavailable("Хранилище не подтвердило сохранение оригинала; повторите запрос") from None
+    if not verify_remote(file, provider):
+        raise StorageUnavailable("Хранилище не подтвердило SHA и размер оригинала")
+
+
 def ensure_original(plan):
     """Retry-safe verified upload. An existing mismatching original is never overwritten."""
-    from types import SimpleNamespace
-
     original = SimpleNamespace(**plan)
-    if not original.storage_ref.startswith(document_root() + "/"):
-        raise StorageUnavailable("Оригинал вне защищённого корня")
-    provider = storage()
+    original_parts(original.storage_ref, document_root())
     try:
-        metadata = getattr(provider, "document_metadata", provider.metadata)(original.storage_ref)
+        provider = storage()
+        metadata = provider.metadata(original.storage_ref)
         if metadata is not None:
-            if not verify_remote(original, provider):
+            if not matches_original(original, metadata):
                 raise StorageUnavailable("Существующий оригинал не совпадает; перезапись запрещена")
             return
-        path = verified_stage(SimpleNamespace(id=plan['token'], size=plan['size'], sha256=plan['sha256']))
-        provider.upload(path, original.storage_ref, original.sha256)
-        if not verify_remote(original, provider):
-            raise StorageUnavailable("Хранилище не подтвердило SHA и размер оригинала")
+        path = verified_stage(SimpleNamespace(id=plan["token"], size=plan["size"], sha256=plan["sha256"]))
+        upload_original(original, path, provider)
     except StorageUnavailable:
         raise
     except Exception:
         raise StorageUnavailable("Хранилище не подтвердило сохранение; повторите ту же команду") from None
 
 
-def verify_remote(file, provider=None):
+def remove_original(file):
+    """The caller owns the DEL lease and dependency checks; refuse a changed original."""
+    original_parts(file.storage_ref, document_root())
     try:
-        if not file.storage_ref.startswith(document_root() + "/"):
+        provider = storage()
+        metadata = provider.metadata(file.storage_ref)
+        if metadata is None:
+            return True
+        if not matches_original(file, metadata):
             return False
-        provider = provider or storage()
-        meta = getattr(provider, "document_metadata", provider.metadata)(file.storage_ref)
-        return bool(
-            meta
-            and meta.get("type") == "file"
-            and meta.get("sha256") == file.sha256
-            and meta.get("size") == file.size
-        )
+        provider.trash_exchange_file(file.storage_ref, file.sha256)
+        if provider.metadata(file.storage_ref) is not None:
+            raise StorageUnavailable("Оригинал всё ещё в хранилище")
+        return True
+    except StorageUnavailable:
+        raise
     except Exception:
-        return False
+        raise StorageUnavailable("Хранилище не подтвердило очистку оригинала") from None
 
 
 def download(file, provider=None):
-    if not file.storage_ref.startswith(document_root() + "/"):
-        raise StorageUnavailable("Оригинал вне настроенного защищённого корня документов")
+    original_parts(file.storage_ref, document_root())
     target = fresh_path()
     try:
         (provider or storage()).download_document(file.storage_ref, target, file.sha256, file.size)

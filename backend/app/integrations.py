@@ -416,3 +416,22 @@ class YandexDisk:
         response = self.request("GET", "/resources/download", params={"path": source})
         response.raise_for_status()
         download_file(response.json()["href"], target, ("yandex.net", "yandex.ru", "yandex.com"))
+
+
+class YandexDocumentStorage:
+    """Expose the current document-specific Disk operations without changing the photo adapter."""
+
+    def __init__(self):
+        self.disk = YandexDisk()
+
+    def metadata(self, ref: str):
+        return self.disk.document_metadata(ref)
+
+    def upload(self, path: Path, ref: str, digest: str):
+        self.disk.upload(path, ref, digest)
+
+    def download_document(self, ref: str, target: Path, digest: str, size: int):
+        self.disk.download_document(ref, target, digest, size)
+
+    def trash_exchange_file(self, ref: str, digest: str):
+        self.disk.trash_exchange_file(ref, digest)

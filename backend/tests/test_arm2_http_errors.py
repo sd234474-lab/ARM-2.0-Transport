@@ -12,7 +12,7 @@ from app.arm2 import routes
 from app.arm2.document_file_storage import StorageUnavailable
 from app.arm2.http_errors import controlled_error
 from app.arm2.object_save import ObjectAuthorizationError, ObjectNotFoundError, ObjectVersionConflictError
-from app.arm2.questionnaire_store import QuestionnaireDiskUnavailable
+from app.arm2.questionnaire_store import QuestionnaireStorageUnavailable
 
 
 def fail(error):
@@ -75,7 +75,7 @@ def test_file_uncertainty_and_questionnaire_storage_fallback_keep_distinct_contr
     assert caught.value.status_code == 503
     assert "тем же ключом" in caught.value.detail
     with pytest.raises(HTTPException) as caught:
-        b5.translated(Mock(), fail(QuestionnaireDiskUnavailable("Хранилище недоступно")), questionnaire_apply=True)
+        b5.translated(Mock(), fail(QuestionnaireStorageUnavailable("Хранилище недоступно")), questionnaire_apply=True)
     assert caught.value.status_code == 503
     assert caught.value.detail == {"code": "QUESTIONNAIRE_STORAGE_UNAVAILABLE", "message": "Хранилище недоступно", "can_save_without_documents": True}
     for wrapper in [b3.translated, b5.translated]:
