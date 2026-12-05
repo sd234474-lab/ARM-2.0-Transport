@@ -148,10 +148,12 @@ class LocalDocumentStorage:
         *parents, name = original_parts(ref, self.logical_root)
         with (
             self._root() as root, directory(root, parents) as parent,
-            original_at(parent, name) as (source, info), target.open("xb") as copy,
+            original_at(parent, name) as (source, info),
         ):
-            if checked_bytes(source, info, copy) != (digest, size):
-                raise StorageUnavailable("Оригинал не прошёл проверку целостности")
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as copy:
+                if checked_bytes(source, info, copy) != (digest, size):
+                    raise StorageUnavailable("Оригинал не прошёл проверку целостности")
 
     def trash_exchange_file(self, ref: str, digest: str):
         *parents, name = original_parts(ref, self.logical_root)

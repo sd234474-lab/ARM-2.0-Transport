@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from os import link
 from pathlib import Path
+from stat import S_IMODE
 from subprocess import run
 from sys import executable
 from time import monotonic, sleep
@@ -115,6 +116,9 @@ def test_local_confines_paths_and_never_replaces_unverified_original(tmp_path, l
         list(pool.map(lambda _: adapter.upload(source, ref, expected), range(2)))
     original = local_root / "VEH" / "FILE-000001" / "original.pdf"
     assert original.read_bytes() == data
+    downloaded = tmp_path / "downloaded"
+    adapter.download_document(ref, downloaded, expected, len(data))
+    assert downloaded.read_bytes() == data and S_IMODE(downloaded.stat().st_mode) == 0o600
     source.write_bytes(b"other")
     with pytest.raises(files.StorageUnavailable):
         adapter.upload(source, ref, sha256(b"other").hexdigest())
