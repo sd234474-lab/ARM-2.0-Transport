@@ -3,7 +3,7 @@ import {CalibrationSummary} from './Calibration';
 import {DraftScope,useDraftGuard} from './useDraftGuard';
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
-import { Link, Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, Route, Routes, useMatch, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ApiError } from '../api';
 import { catalogs, detail, list, ownerOf, sameOwner, save, searchPage, setOperationalOwner } from './api';
 import type { Kind, OwnerIdentity, RecordData, Scalar, Vehicle } from './api';
@@ -19,7 +19,7 @@ import Representatives from './Representatives';
 import {PartyFields,person,legal,rawParty} from './PartyFields';
 import { OwnerPicker, TypePicker } from './Selectors';
 import { emptyRecord, isParty, labels, missingRequirements, payload, repFields, requirementLabel, requirements } from './model';
-import Deletion, { DeletionMark, DeletionNavigation, DeletionPermissions } from './Deletion';
+import Deletion, { DeletionMark, DeletionPermissions } from './Deletion';
 import { CatalogHeader, display, ErrorMessage, Field, History, Pagination, SaveForm, Tabs, Unavailable, useAlive, useLoad } from './shared';
 
 export type Can = (permission: string) => boolean;
@@ -29,10 +29,11 @@ const OwnerDraftContext = createContext<Map<string,OwnerParked>|null>(null);
 const link = (kind: Kind, id?: string) => `/arm2/${kind.toLowerCase()}${id ? '/' + encodeURIComponent(id) : ''}`;
 export default function Workspace({can, userLookupAllowed = false}: {can: Can; userLookupAllowed?: boolean}) {
   const [ownerDrafts]=useState(()=>new Map<string,OwnerParked>());
+  const deletionPage = useMatch('/arm2/deletion');
   const docView = can('arm2_doc_kind_view');
   const docEdit = docView && can('arm2_doc_kind_edit');
   const visible = kinds.filter(kind => can(catalogs[kind].permission + '_view'));
-  return <DraftScope><DeletionPermissions.Provider value={can}><OwnerDraftContext.Provider value={ownerDrafts}><UserLookupAllowed.Provider value={userLookupAllowed}><section className="panel arm2"><h1>АРМ 2.0</h1><CatalogNavigation can={can}/><DeletionNavigation/><Routes>
+  return <DraftScope><DeletionPermissions.Provider value={can}><OwnerDraftContext.Provider value={ownerDrafts}><UserLookupAllowed.Provider value={userLookupAllowed}><section className="panel arm2"><h1>АРМ 2.0</h1>{!deletionPage && <CatalogNavigation can={can}/>}<Routes>
     {can('arm2_delete_mark') && <Route path="deletion" element={<Deletion/>}/>}
     {visible.map(kind => <Route key={kind} path={kind.toLowerCase()}><Route index element={<Catalog key={kind} kind={kind} can={can}/>}/><Route path=":id" element={<CardRoute kind={kind} can={can}/>}/>{kind !== 'TYPE' && <Route path=":parentId/documents/:id" element={<DocumentRoute parentType={kind} can={can}/>}/>}{isParty(kind) && <Route path=":parentId/representatives/:id" element={<RepRoute kind={kind} can={can}/>}/>}</Route>)}
     {can('arm2_veh_view') && can('arm2_veh_edit') && <Route path="veh/bulk" element={<BulkVehicles admin={userLookupAllowed}/>}/>}

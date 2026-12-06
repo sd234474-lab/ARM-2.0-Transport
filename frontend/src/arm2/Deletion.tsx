@@ -54,11 +54,6 @@ function MarkControl({kind, id, version}: {kind: string; id: string; version: nu
   </span>;
 }
 
-export function DeletionNavigation() {
-  const can = useContext(DeletionPermissions);
-  return can('arm2_delete_mark') ? <div className="arm2-actions"><Link to="/arm2/deletion">Удаление объектов</Link></div> : null;
-}
-
 const keyOf = (object: ObjectKey) => `${object.object_type}:${object.object_id}`;
 const labelOf = (row: Mark) => row.name === row.object_id ? row.object_id : `${row.name} · ${row.object_id}`;
 const batchLimit = 100;

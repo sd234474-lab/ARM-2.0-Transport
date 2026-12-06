@@ -72,6 +72,19 @@ it('no catalog permission makes no API requests and exposes no editable deep lin
   expect(element.querySelector('form')).toBeNull();
 });
 
+it.each([
+  ['/arm2/cp', () => true, 'Контрагенты'],
+  ['/arm2/deletion', () => true, 'Удаление объектов'],
+  ['/arm2/deletion', (permission: string) => permission === 'arm2_cp_view', 'Контрагенты'],
+])('keeps deletion separate from the catalog links on %s', async (path, can, heading) => {
+  mockAPI(async url => url.startsWith('/arm2/deletion/') ? {items: [], has_more: false} : defaults(url));
+  await mount(path, can);
+  expect(element.querySelector('h2')?.textContent).toBe(heading);
+  expect(element.querySelector('a[href="/arm2/deletion"]')).toBeNull();
+  expect(!!element.querySelector('nav[aria-label="Справочники АРМ 2.0"]')).toBe(heading === 'Контрагенты');
+  expect(vi.mocked(api).mock.calls.some(([url]) => url.startsWith('/arm2/deletion/'))).toBe(heading === 'Удаление объектов');
+});
+
 it('opens a vehicle card from the plate cell and keeps the section selected', async () => {
   mockAPI(async path => path.startsWith('/arm2/vehicles?') ? [vehicle] : defaults(path));
   await mount('/arm2/veh');
