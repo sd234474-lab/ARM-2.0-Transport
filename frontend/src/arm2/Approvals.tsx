@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react';
+import {Fragment, useEffect, useRef, useState} from 'react';
 import {Link, useNavigate, useParams} from 'react-router-dom';
 import {api, ApiError} from '../api';
 import {apiUrl} from '../workspace';
@@ -6,22 +6,62 @@ import {pageSize} from './api';
 import type {CurrentObject, DocumentFile} from './api';
 import type {CalibrationState} from './Calibration';
 import {openFilePreview} from './filePreviewWindow';
-import {plateLabel, VehicleFilterFields, vehicleFilterKeys} from './SearchCatalog';
+import {CustomerApprovalFilter, plateLabel, VehicleFilterFields, vehicleFilterKeys} from './SearchCatalog';
+import {approvalDecisionLabel} from './model';
 import {CatalogHeader, ErrorMessage, History, Pagination, ReferenceLabel, useAlive, useLoad} from './shared';
 import {useDraftCache, useDraftGuard} from './useDraftGuard';
 import type {Can} from './Workspace';
 
-interface Decision {id: string; vehicle_id: string; plate_number: string; volume_m3: number; state: string; version: number; response_file_id: string | null; decided_at: string | null; decided_by: number | null}
-interface Approval {id: string; version: number; contract_number_1: string; contract_number_2: string; created_at: string; author_id: number; letter_file_id: string; package_file_id: string; response_file_ids: string[]; files: DocumentFile[]; decisions: Decision[]}
+interface Correspondence {number: string; date: string}
+interface Decision {id: string; vehicle_id: string; vehicle_name?: string | null; plate_number: string; volume_m3: number; state: string; version: number; response_file_id: string | null; decided_at: string | null; decided_by: number | null}
+interface Approval {id: string; version: number; contract_number_1: string; contract_number_2: string; created_at: string; author_id: number; letter_file_id: string; package_file_id: string; response_file_ids: string[]; letter_reference?: Partial<Correspondence>; response_references?: Record<string, Correspondence>; files: DocumentFile[]; decisions: Decision[]}
 import { DeletionMark } from './Deletion';
 
 const endpoint = '/arm2/approvals';
-const stateName = (value: string) => ({PENDING: 'Ожидает ответа', APPROVED: 'Согласовано', REJECTED: 'Отклонено'}[value] ?? value);
 const letterLimit = 100;
+const referenceLabel = (ref?: Partial<Correspondence>) =>
+  [ref?.number && `№ ${ref.number}`, ref?.date?.split('-').reverse().join('.')].filter(Boolean).join(' от ') || 'Реквизиты не указаны';
+const decisionReference = (row: Approval, decision: Decision) =>
+  decision.response_file_id ? referenceLabel(row.response_references?.[decision.response_file_id]) : '—';
+const vehicleLabel = (decision: Decision) => decision.vehicle_name || plateLabel(decision.plate_number);
+
 export default function Approvals({editable}: {editable: boolean}) {
   const [offset, setOffset] = useState(0);
+  const [expanded, setExpanded] = useState<string>();
   const result = useLoad(signal => api<Approval[]>(endpoint + '?offset=' + offset, 'GET', undefined, signal), [offset]);
-  return <section><CatalogHeader title="Согласование с заказчиком">{editable && <Link className="arm2-create" to="/arm2/approvals/new">Новое письмо</Link>}</CatalogHeader><ErrorMessage error={result.error} retry={result.reload}/>{result.data && <><ul>{result.data.map(row => <li key={row.id}><Link to={'/arm2/approvals/' + row.id}>{row.id} · {row.contract_number_1} / {row.contract_number_2}</Link> · {new Date(row.created_at).toLocaleString('ru-RU')} · Машин: {row.decisions.length}</li>)}</ul>{!result.data.length && <p>Заявок на этой странице нет</p>}<Pagination offset={offset} count={result.data.length} change={setOffset}/></>}</section>;
+  return <section>
+    <CatalogHeader title="Согласование с заказчиком">{editable && <Link className="arm2-create" to="/arm2/approvals/new">Новое письмо</Link>}</CatalogHeader>
+    <ErrorMessage error={result.error} retry={result.reload}/>
+    {result.loading && <p role="status">Загружаем письма…</p>}
+    {result.data && (result.data.length || offset ? <>
+      <div className="arm2-table arm2-catalog-table arm2-approval-journal"><table>
+        <thead><tr><th>Исходящее письмо</th><th>Контракты</th><th>Ответы заказчика</th><th>Согласовано</th><th>Техника</th></tr></thead>
+        <tbody>{result.data.map(row => <Fragment key={row.id}>
+          <tr>
+            <td><Link to={`${endpoint}/${row.id}`}>{referenceLabel(row.letter_reference)}</Link><small>{row.id}</small></td>
+            <td>{row.contract_number_1} / {row.contract_number_2}</td>
+            <td>{row.response_file_ids.length ? <ul>{row.response_file_ids.map(id =>
+              <li key={id}>{referenceLabel(row.response_references?.[id])}</li>)}</ul> : 'Ответов пока нет'}</td>
+            <td>{row.decisions.filter(decision => decision.state === 'APPROVED').length} из {row.decisions.length}</td>
+            <td><button type="button" aria-expanded={expanded === row.id}
+              onClick={() => setExpanded(current => current === row.id ? undefined : row.id)}>
+              {expanded === row.id ? 'Свернуть' : 'Показать машины'}
+            </button></td>
+          </tr>
+          {expanded === row.id && <tr><td colSpan={5}>
+            <table aria-label="Решения по машинам"><thead><tr><th>Машина</th><th>Госномер</th><th>Объём, м³</th><th>Решение</th><th>Ответ заказчика</th></tr></thead>
+              <tbody>{row.decisions.map(decision => <tr key={decision.id}>
+                <td><Link to={`/arm2/veh/${decision.vehicle_id}`}>{vehicleLabel(decision)}</Link></td>
+                <td>{plateLabel(decision.plate_number)}</td><td>{decision.volume_m3}</td>
+                <td>{approvalDecisionLabel(decision.state)}</td><td>{decisionReference(row, decision)}</td>
+              </tr>)}</tbody>
+            </table>
+          </td></tr>}
+        </Fragment>)}</tbody>
+      </table></div>
+      <Pagination offset={offset} count={result.data.length} change={next => {setOffset(next); setExpanded(undefined);}}/>
+    </> : <p>Заявок пока нет</p>)}
+  </section>;
 }
 
 interface LetterLayout {
@@ -49,7 +89,7 @@ export function NewApproval({can}: {can: Can}) {
   const dirty = !!draft.first || !!draft.second || !!draft.selection.length || !!draft.layout || busy;
   const guard = useDraftGuard(dirty, () => {cache.set("approval:letter", draft);}, () => {cache.delete("approval:letter");});
   const params = new URLSearchParams({offset: String(offset)});
-  for (const key of [...vehicleFilterKeys, 'customer']) {
+  for (const key of vehicleFilterKeys) {
     const value = filters[key];
     if (value && value !== 'ALL') params.set(key, value);
   }
@@ -101,11 +141,7 @@ export function NewApproval({can}: {can: Can}) {
         <label className="arm2-field">Wialon<select value={filters.wialon || ''} onChange={e => filter({wialon: e.target.value})}>
           <option value="">Любой</option><option value="present">С Wialon ID</option><option value="missing">Без Wialon ID</option>
         </select></label>
-        <label className="arm2-field">Решение заказчика<select value={filters.customer || ''} onChange={e => filter({customer: e.target.value})}>
-          <option value="">Все решения</option><option value="NOT_APPROVED">Не согласовано</option>
-          <option value="NO_DECISION">Нет решения</option><option value="PENDING">Ожидает ответа</option>
-          <option value="APPROVED">Согласовано</option><option value="REJECTED">Отклонено</option>
-        </select></label>
+        <CustomerApprovalFilter get={key => filters[key] || ''} change={filter}/>
       </VehicleFilterFields>
     </div>
     {result.loading && <p role="status">Загружаем технику…</p>}
@@ -125,7 +161,7 @@ export function NewApproval({can}: {can: Can}) {
         <tbody>{rows.map(row => {
           const path = '/arm2/veh/' + encodeURIComponent(row.vehicle_id);
           const selected = ids.has(row.vehicle_id);
-          const state = row.customer.state ? stateName(row.customer.state) : 'Нет решения';
+          const state = approvalDecisionLabel(row.customer.state);
           return <tr key={row.vehicle_id}>
             <td><input type="checkbox" aria-label={`Выбрать ${row.name}, ${plateLabel(row.plate_number)}`}
               checked={selected} disabled={!selected && (!row.letter_eligible || remaining === 0)}
@@ -184,7 +220,28 @@ export function NewApproval({can}: {can: Can}) {
   </fieldset></section>;
 }
 
-interface ReplyDraft {file?: File; stageId: string; key: string; choices: Record<string, string>}
+interface SavedReferenceDraft {fileId?: string; reference: Correspondence}
+interface ReplyDraft {
+  file?: File; stageId: string; key: string; choices: Record<string, string>;
+  reference?: Correspondence; registration?: SavedReferenceDraft;
+}
+const emptyReference = {number: '', date: ''};
+const completeReference = (value: Correspondence) => !!value.number.trim() && !!value.date;
+
+function CorrespondenceFields({value, change, incoming, existing}: {
+  value: Correspondence; change: (value: Correspondence) => void; incoming?: boolean; existing?: Partial<Correspondence>;
+}) {
+  return <>
+    <label className="arm2-field">{incoming ? 'Номер ответа' : 'Исходящий номер'}
+      <input required maxLength={100} readOnly={!!existing?.number} value={value.number}
+        onChange={event => change({...value, number: event.target.value})}/>
+    </label>
+    <label className="arm2-field">{incoming ? 'Дата ответа' : 'Дата исходящего письма'}
+      <input required type="date" readOnly={!!existing?.date} value={value.date}
+        onChange={event => change({...value, date: event.target.value})}/>
+    </label>
+  </>;
+}
 export function ApprovalRoute({editable}: {editable: boolean}) {
   const {id = ''} = useParams();
   const result = useLoad(signal => api<Approval>(endpoint + '/' + id, 'GET', undefined, signal), [id]);
@@ -197,7 +254,31 @@ function ApprovalCard({row, editable, reload}: {row: Approval; editable: boolean
   const [draft, setDraft] = useState<ReplyDraft>(() => replies.get("approval:reply:" + row.id) ?? {stageId: crypto.randomUUID(), key: crypto.randomUUID(), choices: {}});
   const [busy, setBusy] = useState(false), [error, setError] = useState<unknown>(), [history, setHistory] = useState(false);
   const inFlight = useRef(false), alive = useAlive();
-  const guard = useDraftGuard(!!draft.file || !!Object.keys(draft.choices).length || busy, () => replies.set("approval:reply:" + row.id, draft), () => replies.delete("approval:reply:" + row.id));
+  const guard = useDraftGuard(!!draft.file || !!Object.keys(draft.choices).length || !!draft.reference || !!draft.registration || busy,
+    () => replies.set("approval:reply:" + row.id, draft), () => replies.delete("approval:reply:" + row.id));
+  const replyReference = draft.reference ?? emptyReference;
+  const replyReady = !!draft.file && completeReference(replyReference) && !!Object.keys(draft.choices).length;
+  const change = (values: Partial<ReplyDraft>) => {
+    setDraft(current => ({...current, ...values, key: crypto.randomUUID()}));
+    setError(undefined);
+  };
+  const register = async () => {
+    const registration = draft.registration;
+    if (inFlight.current || !editable || !registration || !completeReference(registration.reference)) return;
+    inFlight.current = true; setBusy(true); setError(undefined);
+    try {
+      await api(path + '/correspondence', 'PATCH', {
+        command_id: draft.key, expected_version: row.version, reference: registration.reference,
+        response_file_id: registration.fileId,
+      });
+      if (alive.current) {
+        guard.current = false;
+        replies.set("approval:reply:" + row.id, {...draft, registration: undefined, key: crypto.randomUUID()});
+        reload();
+      }
+    } catch (error) {if (alive.current) setError(error);}
+    finally {inFlight.current = false; if (alive.current) setBusy(false);}
+  };
   const previewReply = async () => {
     if (!draft.file || inFlight.current) return;
     if (draft.file.size > 2 * 1024 * 1024) {setError(new ApiError(413, 'Ответ должен быть не больше 2 МиБ')); return;}
@@ -211,26 +292,81 @@ function ApprovalCard({row, editable, reload}: {row: Approval; editable: boolean
     finally {inFlight.current = false; if (alive.current) setBusy(false);}
   };
   const submit = async () => {
-    if (inFlight.current || !editable || !draft.file || !Object.keys(draft.choices).length) return;
+    if (inFlight.current || !editable || !draft.file || !replyReady) return;
     if (draft.file.size > 2 * 1024 * 1024) {setError(new ApiError(413, 'Ответ должен быть не больше 2 МиБ')); return;}
     inFlight.current = true; setBusy(true); setError(undefined);
     try {
       await api(path + '/response-stages/' + draft.stageId + '?name=' + encodeURIComponent(draft.file.name), 'PUT', draft.file);
       await api(path + '/response', 'POST', {command_id: draft.key, expected_version: row.version, stage_id: draft.stageId,
+        reference: replyReference,
         decisions: row.decisions.filter(d => draft.choices[d.vehicle_id]).map(d => ({vehicle_id: d.vehicle_id, expected_version: d.version, state: draft.choices[d.vehicle_id]}))});
       if (alive.current) {guard.current = false; replies.delete("approval:reply:" + row.id); setDraft({stageId: crypto.randomUUID(), key: crypto.randomUUID(), choices: {}}); reload();}
     } catch (error) {if (alive.current) setError(error);}
     finally {inFlight.current = false; if (alive.current) setBusy(false);}
   };
   const file = (id: string, label: string, preview = true) => <span className="arm2-actions" key={id}>{preview && <button type="button" onClick={() => openFilePreview(`${path}/files/${id}/preview`, row.files.find(file => file.id === id)!.stored_name)}>{label}</button>}<a href={apiUrl(`${path}/files/${id}/download`)} download>{preview ? 'Скачать оригинал' : label}</a></span>;
-  return <section><header className="arm2-actions"><h2>{row.id}</h2><DeletionMark kind="APPROVAL" id={row.id} version={row.version} editable={editable}/></header><p>Контракты: {row.contract_number_1} / {row.contract_number_2} · Автор {row.author_id} · {new Date(row.created_at).toLocaleString('ru-RU')} · Версия {row.version}</p>
+  const editReference = (fileId?: string) => {
+    const existing = fileId ? row.response_references?.[fileId] : row.letter_reference;
+    change({registration: {fileId, reference: {...emptyReference, ...existing}}});
+  };
+  const registration = draft.registration;
+  const editor = registration && <fieldset className="arm2-approval-letter" disabled={busy || !editable}>
+    <legend>{registration.fileId ? 'Реквизиты сохранённого ответа' : 'Реквизиты исходящего письма'}</legend>
+    <div className="arm2-grid">
+      <CorrespondenceFields incoming={!!registration.fileId} value={registration.reference}
+        existing={registration.fileId ? undefined : row.letter_reference}
+        change={reference => change({registration: {...registration, reference}})}/>
+    </div>
+    <button className="arm2-primary" type="button" disabled={!completeReference(registration.reference)}
+      onClick={() => void register()}>Сохранить реквизиты</button>
+    <button type="button" onClick={() => change({registration: undefined})}>Отмена</button>
+  </fieldset>;
+  return <section><header className="arm2-actions"><h2>Исходящее письмо · {referenceLabel(row.letter_reference)}</h2><DeletionMark kind="APPROVAL" id={row.id} version={row.version} editable={editable}/></header>
+    <p>{row.id} · Контракты {row.contract_number_1} / {row.contract_number_2} · Сформировано {new Date(row.created_at).toLocaleString('ru-RU')} · Версия {row.version}</p>
     <div className="arm2-actions">{file(row.letter_file_id, 'Открыть письмо')}{file(row.package_file_id, 'Скачать ZIP со справками', false)}</div>
-    <ErrorMessage error={error}/><fieldset disabled={!editable || busy}><table><thead><tr><th>Машина / госномер</th><th>Объём</th><th>Текущее решение</th><th>Принять из ответа</th></tr></thead><tbody>{row.decisions.map(d => <tr key={d.id} id={d.id}><td><Link to={'/arm2/veh/' + d.vehicle_id}>{d.vehicle_id} · {d.plate_number}</Link></td><td>{d.volume_m3} м³</td><td>{stateName(d.state)}{d.decided_at && <small> · {new Date(d.decided_at).toLocaleString('ru-RU')} · Автор {d.decided_by}</small>}</td><td><select aria-label={'Решение ' + d.plate_number} value={draft.choices[d.vehicle_id] ?? ''} onChange={e => {const choices = {...draft.choices}; if (e.target.value) choices[d.vehicle_id] = e.target.value; else delete choices[d.vehicle_id]; setDraft({...draft, choices, key: crypto.randomUUID()});}}><option value="">Не изменять</option><option value="APPROVED">Согласовано</option><option value="REJECTED">Отклонено</option></select><DeletionMark kind="APPROVAL-ITEM" id={d.id} version={d.version} editable={editable}/></td></tr>)}</tbody></table>
-    <label>Ответ заказчика (PDF/JPG/PNG, до 2 МиБ)<input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={e => setDraft({...draft, file: e.target.files?.[0], stageId: crypto.randomUUID(), key: crypto.randomUUID()})}/></label>{draft.file && <p>{draft.file.name}</p>}
-    <button type="button" disabled={!draft.file} onClick={() => void previewReply()}>Проверить оригинал ответа</button>
-    <button type="button" disabled={!draft.file || !Object.keys(draft.choices).length} onClick={() => void submit()}>{busy ? 'Сохраняем ответ…' : error ? 'Повторить ту же команду' : 'Сохранить ответ и решения'}</button>
-    <button type="button" onClick={() => {guard.current = false; replies.delete("approval:reply:" + row.id); setDraft({stageId: crypto.randomUUID(), key: crypto.randomUUID(), choices: {}});}}>Отменить выбор</button>
-    </fieldset>{row.response_file_ids.map(id => file(id, 'Открыть ответ заказчика'))}
+    {editable && (!row.letter_reference?.number || !row.letter_reference?.date) &&
+      <button type="button" disabled={busy} onClick={() => editReference()}>Указать реквизиты исходящего письма</button>}
+    {registration && !registration.fileId && editor}
+    <ErrorMessage error={error}/>
+    <fieldset disabled={!editable || busy}>
+      <div className="arm2-table arm2-catalog-table arm2-approval-journal"><table>
+        <thead><tr><th>Машина / госномер</th><th>Объём, м³</th><th>Текущее решение</th><th>Ответ заказчика</th><th>Принять из ответа</th></tr></thead>
+        <tbody>{row.decisions.map(d => <tr key={d.id} id={d.id}>
+          <td><Link to={'/arm2/veh/' + d.vehicle_id}>{vehicleLabel(d)}</Link><small>{plateLabel(d.plate_number)}</small></td>
+          <td>{d.volume_m3}</td><td>{approvalDecisionLabel(d.state)}</td><td>{decisionReference(row, d)}</td>
+          <td><div className="arm2-approval-row-actions">
+            <select aria-label={'Решение ' + d.plate_number} value={draft.choices[d.vehicle_id] ?? ''} onChange={e => {
+              const choices = {...draft.choices};
+              if (e.target.value) choices[d.vehicle_id] = e.target.value;
+              else delete choices[d.vehicle_id];
+              change({choices});
+            }}><option value="">Не изменять</option><option value="APPROVED">Согласовано</option><option value="REJECTED">Отклонено</option></select>
+            <DeletionMark kind="APPROVAL-ITEM" id={d.id} version={d.version} editable={editable}/>
+          </div></td>
+        </tr>)}</tbody>
+      </table></div>
+      <div className="arm2-grid arm2-approval-response-fields">
+        <label className="arm2-field">Ответ заказчика (PDF/JPG/PNG, до 2 МиБ)
+          <input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={e => change({file: e.target.files?.[0], stageId: crypto.randomUUID()})}/>
+        </label>
+        <CorrespondenceFields incoming value={replyReference} change={reference => change({reference})}/>
+      </div>
+      {draft.file && <p>{draft.file.name}</p>}
+      <div className="arm2-actions">
+        <button type="button" disabled={!draft.file} onClick={() => void previewReply()}>Проверить оригинал ответа</button>
+        <button className="arm2-primary" type="button" disabled={!replyReady} onClick={() => void submit()}>{busy ? 'Сохраняем ответ…' : error ? 'Повторить ту же команду' : 'Сохранить ответ и решения'}</button>
+        <button type="button" onClick={() => change({file: undefined, reference: undefined, stageId: crypto.randomUUID(), choices: {}})}>Отменить выбор</button>
+      </div>
+    </fieldset>
+    {row.response_file_ids.map(id => <Fragment key={id}>
+      <div className="arm2-actions">
+        <strong>{referenceLabel(row.response_references?.[id])}</strong>
+        {file(id, 'Открыть ответ заказчика')}
+        {editable && !row.response_references?.[id] &&
+          <button type="button" disabled={busy} onClick={() => editReference(id)}>Указать реквизиты ответа</button>}
+      </div>
+      {registration?.fileId === id && editor}
+    </Fragment>)}
     <button type="button" onClick={() => setHistory(!history)}>История</button>{history && <><History type="APPROVAL" id={row.id}/>{row.decisions.map(d => <details key={d.id}><summary>История решения {d.plate_number}</summary><History type="APPROVAL-ITEM" id={d.id}/></details>)}</>}
   </section>;
 }

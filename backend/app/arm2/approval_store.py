@@ -3,12 +3,17 @@
 import hashlib
 import json
 import math
-from datetime import timedelta
+from datetime import date, timedelta
 
 from sqlalchemy import select
 
 from app.arm2 import document_file_storage as files
-from app.arm2.approval_models import ApprovalAttempt, ApprovalDecision, ApprovalRequest
+from app.arm2.approval_models import (
+    ApprovalAttempt,
+    ApprovalDecision,
+    ApprovalRequest,
+    current_customer_decision,
+)
 from app.arm2.document_file_models import DocumentFile, DocumentFileCorrection
 from app.arm2.document_file_store import (
     document_access,
@@ -87,11 +92,16 @@ def _request_relations(db, current, values):
         immutable = set(OBJECT_REGISTRY.require("APPROVAL").command_fields) - {
             "response_file_ids",
             "last_response_at",
+            "letter_reference",
+            "response_references",
         }
         if any(getattr(current, key) != values[key] for key in immutable):
             raise ValueError("Снимок выпущенного письма неизменяем; создайте новую заявку")
         if not set(current.response_file_ids).issubset(values["response_file_ids"]):
             raise ValueError("Ранее зарегистрированные ответы нельзя удалять")
+        for field in ("letter_reference", "response_references"):
+            if any(values[field].get(key) != value for key, value in getattr(current, field).items()):
+                raise ObjectVersionConflictError("Реквизиты этого письма уже зарегистрированы")
         for file_id in values["response_file_ids"]:
             original = db.get(DocumentFile, file_id)
             if (
@@ -100,12 +110,32 @@ def _request_relations(db, current, values):
                 or original.extension not in {"pdf", "png", "jpg"}
             ):
                 raise ValueError("Ответ не принадлежит этой заявке или имеет неподдерживаемый формат")
+    validate_reference(values["letter_reference"], complete=False)
+    if not values["response_references"].keys() <= set(values["response_file_ids"]):
+        raise ValueError("Реквизиты должны относиться к ответам этой заявки")
+    for reference in values["response_references"].values():
+        validate_reference(reference, complete=True)
     result = []
     for row in values["vehicles_snapshot"]:
         if db.get(Vehicle, row["vehicle_id"]) is None:
             raise ObjectNotFoundError("Машина заявки не найдена")
         result.append(ObjectReference("VEH", row["vehicle_id"], "approval_vehicle"))
     return tuple(result)
+
+
+def validate_reference(reference, *, complete):
+    if not isinstance(reference, dict) or reference.keys() - {"number", "date"}:
+        raise ValueError("Некорректные реквизиты письма")
+    if complete and reference.keys() != {"number", "date"}:
+        raise ValueError("Укажите номер и дату письма")
+    if "number" in reference:
+        number = reference["number"]
+        if not isinstance(number, str) or not number.strip() or len(number) > 100 or any(ord(c) < 32 for c in number):
+            raise ValueError("Укажите номер письма длиной до 100 символов")
+    if "date" in reference:
+        day = reference["date"]
+        if not isinstance(day, str) or date.fromisoformat(day).isoformat() != day:
+            raise ValueError("Укажите действительную дату письма")
 
 
 def _decision_relations(db, current, values):
@@ -207,25 +237,6 @@ def calibration_document(db, user, vehicle_id, document_id, *, edit=False, lock=
     if not originals or any(db.get(DocumentFileCorrection, f.id) for f in originals):
         raise ValueError("У тарировки нет актуального комплекта правильных файлов")
     return document, originals
-
-
-def current_customer_decision(vehicle, *columns):
-    return (
-        select(*columns)
-        .join(ApprovalRequest, ApprovalRequest.id == ApprovalDecision.request_id)
-        .where(
-            ApprovalDecision.vehicle_id == vehicle.id,
-            ApprovalDecision.plate_number == vehicle.plate_number,
-            ApprovalDecision.volume_m3 == vehicle.calibration_m3,
-        )
-        .order_by(
-            (ApprovalDecision.state == "PENDING").asc(),
-            ApprovalDecision.decided_at.desc().nullslast(),
-            ApprovalRequest.created_at.desc(),
-            ApprovalDecision.id.desc(),
-        )
-        .limit(1)
-    )
 
 
 def customer_state(db, vehicle):
@@ -367,6 +378,7 @@ def describe(db, user, request_id):
     }
     if set(file_ids) != set(originals):
         raise files.StorageUnavailable("Метаданные оригиналов заявки неполны")
+    vehicle_names = {item["vehicle_id"]: item["name"] for item in row.vehicles_snapshot}
     return {
         **{key: getattr(row, key) for key in OBJECT_REGISTRY.require("APPROVAL").history_fields},
         "id": row.id,
@@ -375,6 +387,7 @@ def describe(db, user, request_id):
             {
                 **{key: getattr(d, key) for key in OBJECT_REGISTRY.require("APPROVAL-ITEM").history_fields},
                 "id": d.id,
+                "vehicle_name": vehicle_names.get(d.vehicle_id),
             }
             for d in decisions
         ],
@@ -462,6 +475,7 @@ def issue_letter(db, user, session_hash, command):
     payload = dict(command)
     key = payload.pop("command_id")
     numbers = [payload["contract_number_1"].strip(), payload["contract_number_2"].strip()]
+    layout = payload.get("layout") or {}
     if any(not number or len(number) > 160 or any(ord(c) < 32 for c in number) for number in numbers):
         raise ValueError("Укажите оба номера контрактов (до 160 символов)")
     session_access(db, user, session_hash)
@@ -547,6 +561,8 @@ def issue_letter(db, user, session_hash, command):
                 "letter_file_id": plan["files"][0]["id"],
                 "package_file_id": plan["files"][1]["id"],
                 "response_file_ids": [],
+                "letter_reference": {field: layout[field] for field in ("number", "date") if layout.get(field)},
+                "response_references": {},
                 "last_response_at": None,
                 "created_at": datetime.fromisoformat(plan["created_at"]),
                 "author_id": user.id,
@@ -636,6 +652,33 @@ def response_stage(db, user, session_hash, request_id, stage_id):
     return row
 
 
+def response_references(request, file_id, reference):
+    previous = request.response_references.get(file_id)
+    if previous and previous != reference:
+        raise ObjectVersionConflictError("У этого оригинала уже указаны другие реквизиты ответа")
+    return {**request.response_references, file_id: reference}
+
+
+def register_correspondence(db, user, request_id, command):
+    access(db, user, request_id, edit=True)
+    request = REQUEST_ADAPTER.lock_record(db, request_id)
+    if request is None:
+        raise ObjectNotFoundError("Заявка не найдена")
+    reference = command["reference"]
+    if file_id := command.get("response_file_id"):
+        if file_id not in request.response_file_ids:
+            raise ObjectNotFoundError("Ответ не принадлежит этой заявке")
+        values = {"response_references": response_references(request, file_id, reference)}
+    else:
+        values = {"letter_reference": {**request.letter_reference, **reference}}
+    result = update_object(
+        db, object_type="APPROVAL", object_id=request_id, expected_version=command["expected_version"],
+        values=values, partial=True, principal=user, context=context(user, command["command_id"]),
+    )
+    db.commit()
+    return {"version": result.record.version}
+
+
 def apply_response(db, user, session_hash, request_id, command):
     payload = dict(command)
     key = payload.pop("command_id")
@@ -680,6 +723,9 @@ def apply_response(db, user, session_hash, request_id, command):
             )
         )
         evidence_id = evidence.id if evidence else plan["id"]
+        refs = request.response_references
+        if reference := payload.get("reference"):
+            refs = response_references(request, evidence_id, reference)
         changed, events = [], []
         for choice in sorted(choices, key=lambda d: d["vehicle_id"]):
             row = db.scalar(
@@ -716,16 +762,19 @@ def apply_response(db, user, session_hash, request_id, command):
                 context=context(user, key),
             )
             events.append(result.event.event_id)
-        if changed:
+        if changed or refs != request.response_references:
+            values = {"response_references": refs}
+            if changed:
+                values.update(
+                    last_response_at=instant(),
+                    response_file_ids=list(dict.fromkeys([*request.response_file_ids, evidence_id])),
+                )
             result = update_object(
                 db,
                 object_type="APPROVAL",
                 object_id=request.id,
                 expected_version=request.version,
-                values={
-                    "last_response_at": instant(),
-                    "response_file_ids": list(dict.fromkeys([*request.response_file_ids, evidence_id])),
-                },
+                values=values,
                 partial=True,
                 principal=user,
                 context=context(user, key),
@@ -740,5 +789,5 @@ def apply_response(db, user, session_hash, request_id, command):
             "response",
             request_id,
             digest,
-            {"request_id": request_id, "version": request.version, "event_ids": events, "no_op": not changed},
+            {"request_id": request_id, "version": request.version, "event_ids": events, "no_op": not events},
         )

@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy import case, func, literal, or_, select, true
 from sqlalchemy.sql import ColumnElement, Select
 
+from app.arm2.approval_models import ApprovalDecision, CustomerFilter, current_customer_decision
 from app.arm2.counterparty_models import Counterparty
 from app.arm2.counterparty_rules import PERSON, counterparty_response
 from app.arm2.document_kind_models import DocumentKind
@@ -37,6 +38,7 @@ class VehicleSearchItem(VehicleResponse):
     type_name: str | None
     owner_kind: Literal['CP', 'ORG'] | None
     owner_name: str | None
+    customer_state: Literal['PENDING', 'APPROVED', 'REJECTED'] | None
 
 
 class CatalogPage(BaseModel):
@@ -116,11 +118,17 @@ def vehicle_search_query(
     sort: Literal['name', 'plate_number', 'type', 'owner', 'accounting_state'] = 'name',
     direction: Direction = 'asc',
     wialon: Literal['missing', 'present'] | None = None,
+    customer: CustomerFilter | None = None,
 ) -> VehicleSearchQuery:
     check_permission(user, Permission.ARM2_VEH_VIEW)
     type_view = has_permission(user, Permission.ARM2_TYPE_VIEW)
     cp_view = has_permission(user, Permission.ARM2_CP_VIEW)
     org_view = has_permission(user, Permission.ARM2_ORG_VIEW)
+    document_view = has_permission(user, Permission.ARM2_DOCUMENT_VIEW)
+    if customer:
+        check_permission(user, Permission.ARM2_DOCUMENT_VIEW)
+    decision = (current_customer_decision(Vehicle, ApprovalDecision.state).correlate(Vehicle).scalar_subquery()
+                if document_view else literal(None))
     if type_id or sort == 'type':
         check_permission(user, Permission.ARM2_TYPE_VIEW)
     if owner_id and (owner_kind not in {'CP', 'ORG'} or not owner_id.startswith(owner_kind + '-')):
@@ -136,7 +144,8 @@ def vehicle_search_query(
                       else_=Organization.name if org_view else literal(None))
     stmt = select(*columns, (VehicleType.name if type_view else literal(None)).label('type_name'),
                   case((Vehicle.owner_cp_id.is_not(None), 'CP'), (Vehicle.owner_org_id.is_not(None), 'ORG'),
-                       else_=None).label('owner_kind'), owner_name.label('owner_name')).select_from(Vehicle)
+                       else_=None).label('owner_kind'), owner_name.label('owner_name'),
+                  decision.label('customer_state')).select_from(Vehicle)
     if type_view:
         stmt = stmt.outerjoin(VehicleType, VehicleType.id == Vehicle.type_id)
     if cp_view:
@@ -162,6 +171,12 @@ def vehicle_search_query(
         selected['owner'] = column == owner_id if owner_id else column.is_not(None)
     if wialon:
         selected['wialon'] = no_wialon if wialon == 'missing' else ~no_wialon
+    if customer == 'NOT_APPROVED':
+        selected['customer'] = decision.is_distinct_from('APPROVED')
+    elif customer == 'NO_DECISION':
+        selected['customer'] = decision.is_(None)
+    elif customer:
+        selected['customer'] = decision == customer
     sorts = {'name': Vehicle.name, 'plate_number': Vehicle.plate_number, 'type': VehicleType.name,
              'owner': owner_name, 'accounting_state': Vehicle.accounting_state}
     facets = {

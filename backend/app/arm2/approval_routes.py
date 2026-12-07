@@ -1,18 +1,18 @@
 """Bounded subject commands over the shared ARM2 access, errors and B3 file transport."""
 
 from datetime import date as CalendarDate
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import Field, StrictFloat, StrictInt, field_validator
+from pydantic import Field, StrictFloat, StrictInt, StringConstraints, field_validator
 from pydantic_core import PydanticCustomError
 from sqlalchemy import select
 
 from app.arm2 import approval_store as store
 from app.arm2 import document_file_storage as files
 from app.arm2.approval_letter import DEFAULT_BODY, DEFAULT_SUBJECT
-from app.arm2.approval_models import ApprovalDecision, ApprovalRequest
+from app.arm2.approval_models import ApprovalRequest
 from app.arm2.document_file_models import DocumentFile
 from app.arm2.document_file_routes import protected_response, translated
 from app.arm2.document_kind_models import DocumentKind
@@ -88,11 +88,25 @@ class Decision(StrictModel):
     state: Literal["APPROVED", "REJECTED"]
 
 
+class CorrespondenceReference(StrictModel):
+    number: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100,
+                                             pattern=r"^[^\x00-\x1f]+$")]
+    date: CalendarDate
+
+
 class Response(StrictModel):
     command_id: UUID
     expected_version: StrictInt = Field(gt=0)
     stage_id: UUID
     decisions: list[Decision] = Field(min_length=1, max_length=100)
+    reference: CorrespondenceReference | None = None
+
+
+class RegisterCorrespondence(StrictModel):
+    command_id: UUID
+    expected_version: StrictInt = Field(gt=0)
+    reference: CorrespondenceReference
+    response_file_id: RawReference | None = None
 
 
 @router.get("/veh/{vehicle_id}/calibration")
@@ -132,19 +146,10 @@ def candidates(db: Db, user: CurrentUser, offset: int = 0):
 @router.get("/approvals/candidates/search")
 def search_candidates(
     db: Db, user: CurrentUser, search: VehicleSearch, limit: Limit = PAGE_SIZE, offset: Offset = 0,
-    customer: Literal["NOT_APPROVED", "NO_DECISION", "PENDING", "APPROVED", "REJECTED"] | None = None,
 ):
     def operation():
         check_permission(user, Permission.ARM2_DOCUMENT_VIEW)
         stmt = search.statement.where(*search.selected.values())
-        if customer:
-            decision = store.current_customer_decision(Vehicle, ApprovalDecision.state).correlate(Vehicle).scalar_subquery()
-            if customer == "NOT_APPROVED":
-                stmt = stmt.where(decision.is_distinct_from("APPROVED"))
-            elif customer == "NO_DECISION":
-                stmt = stmt.where(decision.is_(None))
-            else:
-                stmt = stmt.where(decision == customer)
         page = _page(db, stmt, Vehicle, search.order, search.direction, limit, offset)
         items = []
         for vehicle in page["items"]:
@@ -213,6 +218,11 @@ def detail(request_id: str, db: Db, user: CurrentUser):
     return translated(db, lambda: store.describe(db, user, request_id))
 
 
+@router.patch("/approvals/{request_id}/correspondence")
+def correspondence(request_id: str, body: RegisterCorrespondence, db: Db, user: CurrentUser):
+    return translated(db, lambda: store.register_correspondence(db, user, request_id, body.model_dump(mode="json")))
+
+
 @router.put("/approvals/{request_id}/response-stages/{stage_id}", dependencies=[Depends(protected_read, scope="request")])
 async def stage(request_id: str, stage_id: UUID, request: Request, db: Db, user: CurrentUser, name: str):
     data = await request.body()
@@ -229,7 +239,7 @@ def response(request_id: str, body: Response, request: Request, db: Db, user: Cu
     return translated(
         db,
         lambda: store.apply_response(
-            db, user, request.state.login_session.token_hash, request_id, body.model_dump(mode="json")
+            db, user, request.state.login_session.token_hash, request_id, body.model_dump(mode="json", exclude_none=True)
         ),
     )
 

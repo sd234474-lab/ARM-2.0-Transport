@@ -378,6 +378,7 @@ APPROVAL_FIELDS = {
     "name": FieldSpec((str,)), "contract_number_1": FieldSpec((str,)), "contract_number_2": FieldSpec((str,)),
     "vehicles_snapshot": FieldSpec((list,)), "letter_file_id": FieldSpec((str,)),
     "package_file_id": FieldSpec((str,)), "response_file_ids": FieldSpec((list,)),
+    "letter_reference": FieldSpec((dict,)), "response_references": FieldSpec((dict,)),
     "last_response_at": FieldSpec((datetime,), nullable=True),
     "created_at": FieldSpec((datetime,)), "author_id": FieldSpec((int,)),
 }

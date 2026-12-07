@@ -165,6 +165,7 @@ def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa, monkeypat
     }
     assert all(not {"storage_ref", "token", "process_id"} & set(file) for file in request["files"])
     assert [request["contract_number_1"], request["contract_number_2"]] == ["К-001", "К-002"]
+    assert request["letter_reference"] == {"number": "112", "date": "2026-12-07"}
     assert len(request["decisions"]) == 2
     assert all(d["state"] == "PENDING" for d in request["decisions"])
     package = c.get(f"/api/arm2/approvals/{request_id}/files/{request['package_file_id']}/download")
@@ -187,6 +188,7 @@ def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa, monkeypat
         "command_id": str(uuid.uuid4()),
         "expected_version": request["version"],
         "stage_id": stage_id,
+        "reference": {"number": "вх-34", "date": "2026-12-08"},
         "decisions": [
             {
                 "vehicle_id": d["vehicle_id"],
@@ -201,6 +203,7 @@ def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa, monkeypat
     request = ok(c.get(endpoint))
     assert [d["state"] for d in request["decisions"]] == ["APPROVED", "REJECTED"]
     assert len(request["response_file_ids"]) == 1
+    assert request["response_references"] == {request["response_file_ids"][0]: command["reference"]}
     original = c.get(endpoint + f"/files/{request['response_file_ids'][0]}/download")
     assert original.content == response_file
     assert "no-store" in original.headers["cache-control"]
@@ -211,6 +214,47 @@ def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa, monkeypat
         db.scalar(select(func.count()).select_from(DocumentFile).where(DocumentFile.process_id == request_id))
         == 3
     )
+
+
+def test_correspondence_backfills_older_answers_without_replacing_evidence_or_decisions(qa):
+    c, _, *_ = qa
+    vehicles = prepare(qa)
+    _, created = letter(c, vehicles)
+    path = "/api/arm2/approvals/" + ok(created, 201)["request_id"]
+    row = ok(c.get(path))
+    assert row["letter_reference"] == row["response_references"] == {}
+
+    def register(version, number, date, file_id=None):
+        return c.patch(path + "/correspondence", json={
+            "expected_version": version, "command_id": str(uuid.uuid4()),
+            "reference": {"number": number, "date": date}, "response_file_id": file_id,
+        })
+
+    ok(register(row["version"], "Исх-12", "2026-12-01"))
+    row = ok(c.get(path))
+    assert row["letter_reference"] == {"number": "Исх-12", "date": "2026-12-01"}
+    for decision, data in zip(row["decisions"], [png(), pdf("second letter")], strict=True):
+        stage_id = str(uuid.uuid4())
+        name = "reply.png" if data.startswith(b"\x89PNG") else "reply.pdf"
+        ok(c.put(f"{path}/response-stages/{stage_id}?name={name}", content=data))
+        ok(c.post(path + "/response", json={
+            "expected_version": row["version"], "command_id": str(uuid.uuid4()), "stage_id": stage_id,
+            "decisions": [{"vehicle_id": decision["vehicle_id"], "expected_version": 1, "state": "APPROVED"}],
+        }))
+        row = ok(c.get(path))
+    decisions = row["decisions"]
+    first, second = [decision["response_file_id"] for decision in decisions]
+    assert first != second and row["response_references"] == {}
+    version = ok(register(row["version"], "Вх-15", "2026-12-02", first))["version"]
+    assert register(version, "Вх-16", "2026-12-03", row["letter_file_id"]).status_code == 404
+    assert register(version, "Другое письмо", "2026-12-02", first).status_code == 409
+    ok(register(version, "Вх-16", "2026-12-03", second))
+    final = ok(c.get(path))
+    assert final["decisions"] == decisions
+    assert final["response_references"] == {
+        first: {"number": "Вх-15", "date": "2026-12-02"},
+        second: {"number": "Вх-16", "date": "2026-12-03"},
+    }
 
 
 def test_confirmation_readonly_noop_stale_and_two_documents(qa):
@@ -721,6 +765,13 @@ def test_candidate_filters_use_catalog_fields_and_latest_effective_customer_stat
     assert row["vehicle_id"] == second[0]
     assert row["customer"]["state"] == "PENDING" and row["customer"]["request_id"] == pending_id
     assert ok(c.get(endpoint, params={**filters, "customer": "NO_DECISION"}))["matched"] == 0
+    catalog = "/api/arm2/vehicles/search"
+    assert [(row["id"], row["customer_state"]) for row in ok(c.get(catalog, params={
+        **filters, "customer": "APPROVED",
+    }))["items"]] == [(first[0], "APPROVED")]
+    assert [(row["id"], row["customer_state"]) for row in ok(c.get(catalog, params={
+        **filters, "customer": "NOT_APPROVED",
+    }))["items"]] == [(second[0], "PENDING")]
 
     other_path = f"/api/arm2/veh/{parents['veh']}/documents"
     other = ok(c.post(other_path, json={"name": "Паспорт машины", "kind_ref": kind}), 201)

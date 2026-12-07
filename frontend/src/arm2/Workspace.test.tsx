@@ -99,6 +99,21 @@ it('opens a vehicle card from the plate cell and keeps the section selected', as
   expect(section?.querySelector('[aria-current]')?.getAttribute('aria-label')).toBe('Техника');
 });
 
+it('shows customer decisions and filters the whole vehicle directory for unapproved trucks', async () => {
+  const pending = {...vehicle, id:'VEH-2', name:'Ожидает решения', customer_state:'PENDING'};
+  mockAPI(async path => path.startsWith('/arm2/vehicles?') ?
+    (path.includes('customer=NOT_APPROVED') ? [pending] : [{...vehicle, customer_state:'APPROVED'}, pending]) :
+    defaults(path));
+  await mount('/arm2/veh?type_id=TYPE-1');
+  expect(element.querySelector('tbody tr')?.textContent).toContain('Согласовано');
+  await change('Решение заказчика', 'NOT_APPROVED');
+  expect(vi.mocked(api).mock.calls.some(([path]) =>
+    path.startsWith('/arm2/vehicles/search?') && path.includes('type_id=TYPE-1') && path.includes('customer=NOT_APPROVED'),
+  )).toBe(true);
+  expect(element.querySelectorAll('tbody tr')).toHaveLength(1);
+  expect(element.querySelector('tbody tr')?.textContent).toContain('Ожидает ответа');
+});
+
 it('loads counterparty documents through the selected parent and keeps tabs scoped', async () => {
   mockAPI(async path => path.startsWith('/arm2/cp/CP-1/documents?') ? [
     {id:'DOCUMENT-1', name:'Карточка предприятия', kind_name:'Реквизиты', display_state:'Доступен'},

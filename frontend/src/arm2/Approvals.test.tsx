@@ -4,7 +4,7 @@ import {createRoot} from 'react-dom/client';
 import {MemoryRouter, Route, Routes} from 'react-router-dom';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import {api, ApiError} from '../api';
-import {ApprovalRoute, NewApproval} from './Approvals';
+import Approvals, {ApprovalRoute, NewApproval} from './Approvals';
 import {CalibrationConfirmation, CalibrationSummary} from './Calibration';
 import type {FileBundle} from './api';
 import {openFilePreview} from './filePreviewWindow';
@@ -147,15 +147,38 @@ it('saves explicit per-machine decisions with one bounded original and reopens t
   await act(async () => {const input = host.querySelector<HTMLInputElement>('input[type=file]')!; Object.defineProperty(input, 'files', {value: [file]}); input.dispatchEvent(new Event('change', {bubbles: true})); await tick();});
   await click('Проверить оригинал ответа');
   expect(candidate.navigate).toHaveBeenCalledWith(expect.stringMatching(/\/response-stages\/[^/]+\/preview$/), 'Ответ-FILE-000004.png');
+  const save = [...host.querySelectorAll('button')].find(button => button.textContent === 'Сохранить ответ и решения')!;
+  expect(save.disabled).toBe(true);
+  const labeled = (label: string) => [...host.querySelectorAll('label')].find(item => item.textContent === label)!.querySelector('input')!;
+  await change(labeled('Номер ответа'), 'Вх-41'); await change(labeled('Дата ответа'), '2026-12-07');
   await click('Сохранить ответ и решения');
   const sent = vi.mocked(api).mock.calls.find(call => call[0].endsWith('/response') && call[1] === 'POST')!;
-  expect(sent[2]).toMatchObject({expected_version: 1, decisions: [
+  expect(sent[2]).toMatchObject({expected_version: 1, reference: {number:'Вх-41', date:'2026-12-07'}, decisions: [
     {vehicle_id: 'VEH-000001', expected_version: 1, state: 'APPROVED'},
     {vehicle_id: 'VEH-000002', expected_version: 1, state: 'REJECTED'}]});
   expect(host.textContent).toContain('Согласовано'); expect(host.textContent).toContain('Отклонено');
   await click('Открыть ответ заказчика');
   expect(openFilePreview).toHaveBeenCalledWith('/arm2/approvals/APPROVAL-000001/files/FILE-000004/preview', 'Ответ-FILE-000004.png');
   expect(host.querySelector('iframe')).toBeNull();
+});
+
+it('shows actual correspondence references and expands a letter with the answer matched to each machine', async () => {
+  vi.mocked(api).mockResolvedValue([{
+    ...request, letter_reference: {number: 'Исх-12', date: '2026-12-01'},
+    response_file_ids: ['FILE-000004', 'FILE-000005'],
+    response_references: {
+      'FILE-000004': {number: 'Вх-15', date: '2026-12-02'},
+      'FILE-000005': {number: 'Вх-16', date: '2026-12-03'},
+    },
+    decisions: request.decisions.map((row, i) => ({...row, vehicle_name: `Самосвал ${i + 1}`,
+      state: i ? 'REJECTED' : 'APPROVED', response_file_id: i ? 'FILE-000005' : 'FILE-000004'})),
+  }]);
+  await mount(<Approvals editable/>);
+  expect(host.querySelector('a[href="/arm2/approvals/APPROVAL-000001"]')?.textContent).toBe('№ Исх-12 от 01.12.2026');
+  await click('Показать машины');
+  const rows = host.querySelectorAll('table[aria-label="Решения по машинам"] tbody tr');
+  expect(rows[0].textContent).toContain('Согласовано№ Вх-15 от 02.12.2026');
+  expect(rows[1].textContent).toContain('Отклонено№ Вх-16 от 03.12.2026');
 });
 
 it('shows volume as read-only and confirms only after the operator checks the current original', async () => {
