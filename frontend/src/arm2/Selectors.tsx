@@ -42,6 +42,7 @@ export function TypePicker({selected, change, can, editable, currentType, label 
 }) {
   const permitted = can('arm2_type_view'), value = String(selected || '');
   return <Picker label={label} selected={value} disabled={!permitted || !editable} identity={`TYPE:${permitted}:${currentType}:${filter}`} change={id => change(id || null)}
+    clearLabel={filter ? 'Все типы' : 'Не назначено'}
     resolve={signal => value && permitted ? detail<RecordData>(`${catalogs.TYPE.path}/${encodeURIComponent(value)}`, signal).then(row => row.name) : Promise.resolve(value ? 'Текущее назначение (нет доступа)' : '')}
     load={async (q, signal) => (await searchPage(catalogs.TYPE.path, new URLSearchParams({q, limit: '100'}), signal)).items.map(row => ({id: row.id, name: row.name,
       disabled: !filter && row.status !== 'CONFIRMED' && row.id !== currentType,

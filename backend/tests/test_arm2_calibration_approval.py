@@ -607,3 +607,57 @@ def test_candidates_follow_shared_100_row_pagination_without_gaps(qa):
     second_ids = {row["vehicle_id"] for row in second}
     assert not first_ids & second_ids and len(first_ids | second_ids) == 106
     assert all(not row["letter_eligible"] and row["reasons"] for row in [*first, *second])
+    by_name = ok(c.get("/api/arm2/approvals/candidates/search", params={
+        "q": "Synthetic candidate 104", "customer": "NOT_APPROVED", "wialon": "missing", "limit": 1,
+    }))
+    assert by_name["matched"] == 1
+    assert [row["vehicle_id"] for row in by_name["items"]] == ["VEH-910104"]
+
+
+def test_candidate_filters_use_catalog_fields_and_latest_effective_customer_state(qa):
+    c, db, _, parents, kind, _ = qa
+    first, second = prepare(qa)
+    _, completed = letter(c, [first])
+    request_id = ok(completed, 201)["request_id"]
+    path = "/api/arm2/approvals/" + request_id
+    request = ok(c.get(path))
+    stage_id = str(uuid.uuid4())
+    ok(c.put(f"{path}/response-stages/{stage_id}?name=answer.png", content=png()))
+    ok(c.post(path + "/response", json={
+        "command_id": str(uuid.uuid4()), "expected_version": request["version"], "stage_id": stage_id,
+        "decisions": [{"vehicle_id": first[0], "expected_version": 1, "state": "APPROVED"}],
+    }))
+    _, pending = letter(c, [first, second])
+    pending_id = ok(pending, 201)["request_id"]
+    from app.arm2.vehicle_models import Vehicle
+
+    vehicle = db.get(Vehicle, first[0], populate_existing=True)
+    vehicle.owner_cp_id = parents["cp"]
+    vehicle.wialon_unit_id = "1234"
+    db.commit()
+    endpoint = "/api/arm2/approvals/candidates/search"
+    filters = {"type_id": vehicle.type_id, "state": "Действующая"}
+    approved = ok(c.get(endpoint, params={
+        **filters, "wialon": "present", "owner_kind": "CP", "owner_id": parents["cp"],
+        "customer": "APPROVED", "q": "E 679 PH 186",
+    }))
+    assert approved["matched"] == 1
+    row, = approved["items"]
+    assert row["vehicle_id"] == first[0]
+    assert row["customer"]["request_id"] == request_id
+    assert row["document"] == {"id": first[1].rsplit("/", 1)[-1], "label": "Тарировка"}
+    assert row["letter_eligible"] and row["volume_m3"] == 25
+    remaining = ok(c.get(endpoint, params={
+        **filters, "owner_kind": "NONE", "wialon": "missing", "customer": "NOT_APPROVED",
+    }))
+    row, = remaining["items"]
+    assert row["vehicle_id"] == second[0]
+    assert row["customer"]["state"] == "PENDING" and row["customer"]["request_id"] == pending_id
+    assert ok(c.get(endpoint, params={**filters, "customer": "NO_DECISION"}))["matched"] == 0
+
+    other_path = f"/api/arm2/veh/{parents['veh']}/documents"
+    other = ok(c.post(other_path, json={"name": "Паспорт машины", "kind_ref": kind}), 201)
+    other_path += "/" + other["id"]
+    ok(accept(c, other_path, other["version"], [stage(c, other_path, pdf("other evidence"))]))
+    row, = [item for item in ok(c.get(endpoint))["items"] if item["vehicle_id"] == parents["veh"]]
+    assert row["document"]["id"] == other["id"] and not row["letter_eligible"]

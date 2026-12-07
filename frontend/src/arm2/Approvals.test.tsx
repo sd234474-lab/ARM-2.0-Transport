@@ -17,7 +17,10 @@ const ready = {vehicle_id: 'VEH-000001', name: '679HOWO', plate_number: 'Е679Р
   vehicle_version: 2, document_id: 'DOCUMENT-000001', document_version: 2, revision_id: 'DOCUMENT-REV-000001',
   file_ids: ['FILE-000001'], confirmed_at: '2026-11-22T08:00:00Z', confirmed_by: 1,
   letter_eligible: true, reasons: [], customer: {state: 'APPROVED', request_id: 'APPROVAL-000001'},
+  type_name: 'Самосвал', document: {id: 'DOCUMENT-000001', label: 'Тарировка'},
   work_readiness_notice: 'Полный допуск к работе не подтверждён'};
+const can = () => true;
+const candidatePage = (items: unknown[], matched = items.length) => ({items, matched});
 const request = {id: 'APPROVAL-000001', version: 1, contract_number_1: 'К-1', contract_number_2: 'К-2',
   author_id: 1, created_at: '2026-11-22T08:00:00Z', letter_file_id: 'FILE-000002', package_file_id: 'FILE-000003',
   response_file_ids: [], files: [{id: 'FILE-000002', stored_name: 'Письмо-FILE-000002.pdf'}, {id: 'FILE-000003', stored_name: 'Комплект-FILE-000003.zip'}, {id: 'FILE-000004', stored_name: 'Ответ-FILE-000004.png'}], decisions: [
@@ -41,45 +44,63 @@ async function click(text: string) {await act(async () => {[...host.querySelecto
 it('takes eligibility only from the server and sends one letter with two header numbers; retries the same command', async () => {
   const commands: unknown[] = [];
   vi.mocked(api).mockImplementation(async (path, method, body) => {
-    if (path.includes('/candidates')) return [ready, {...ready, vehicle_id: 'VEH-000002', name: 'Не готова', letter_eligible: false, reasons: ['Нет подтверждения']}];
+    if (path.includes('/candidates')) return candidatePage([ready, {...ready, vehicle_id: 'VEH-000002', name: 'Не готова', letter_eligible: false, reasons: ['Нет подтверждения']}]);
     if (method === 'POST') {commands.push(body); throw new ApiError(503, 'Повторите ту же команду');}
     return request;
   });
-  await mount(<NewApproval/>);
+  await mount(<NewApproval can={can}/>);
   expect(host.textContent).toContain('Нет подтверждения');
   const checks = host.querySelectorAll<HTMLInputElement>('input[type=checkbox]');
-  expect(checks[1].disabled).toBe(true);
+  expect(checks[2].disabled).toBe(true);
   const inputs = host.querySelectorAll<HTMLInputElement>('input:not([type=checkbox])');
   await change(inputs[0], 'К-1'); await change(inputs[1], 'К-2');
-  await act(async () => {checks[0].click(); await tick();});
+  await act(async () => {checks[1].click(); await tick();});
   await click('Выпустить PDF и ZIP'); await click('Повторить ту же команду');
   expect(commands[1]).toEqual(commands[0]);
   expect(commands[0]).toMatchObject({contract_number_1: 'К-1', contract_number_2: 'К-2', vehicles: [{vehicle_id: 'VEH-000001', vehicle_version: 2}]});
   expect(commands[0]).not.toHaveProperty('contract_ids');
 });
 
-it('pages candidates by the shared 100-row contract and preserves an explicit selection across pages', async () => {
-  vi.mocked(api).mockImplementation(async path => path.endsWith('offset=100') ?
-    [{...ready, vehicle_id: 'VEH-000101'}] :
-    Array.from({length: 100}, (_, index) => ({...ready, vehicle_id: `VEH-${String(index + 1).padStart(6, '0')}`})));
-  await mount(<NewApproval/>);
-  await act(async () => {host.querySelector<HTMLInputElement>('input[type=checkbox]')!.click(); await tick();});
+it('preserves selection across pages, filters on the server and selects only eligible rows on the page', async () => {
+  const first = `/arm2/approvals/candidates/search?offset=0&state=${encodeURIComponent('Действующая')}`;
+  const second = first.replace('offset=0', 'offset=100');
+  vi.mocked(api).mockImplementation(async path => {
+    if (path.includes('customer=NOT_APPROVED')) return candidatePage([
+      {...ready, vehicle_id: 'VEH-000101', name: 'Вторая машина', customer: {state: null, request_id: null}},
+      {...ready, vehicle_id: 'VEH-000102', name: 'Нет тарировки', letter_eligible: false, document: {id: 'DOCUMENT-000002', label: 'СТС'}},
+    ]);
+    return path === second ? candidatePage([{...ready, vehicle_id: 'VEH-000101'}], 101) :
+      candidatePage(Array.from({length: 100}, (_, index) => ({...ready, vehicle_id: `VEH-${String(index + 1).padStart(6, '0')}`})), 101);
+  });
+  await mount(<NewApproval can={can}/>);
+  const checks = () => host.querySelectorAll<HTMLInputElement>('input[type=checkbox]');
+  await act(async () => {checks()[1].click(); await tick();});
+  expect(checks()[0].indeterminate).toBe(true);
   await click('Следующая страница');
-  expect(api).toHaveBeenCalledWith('/arm2/approvals/candidates?offset=100', 'GET', undefined, expect.any(AbortSignal));
+  expect(api).toHaveBeenCalledWith(second, 'GET', undefined, expect.any(AbortSignal));
   expect(host.textContent).toContain('Выбрано: 1');
+  expect(host.textContent).toContain('вне текущей страницы: 1');
   expect([...host.querySelectorAll('button')].find(b => b.textContent === 'Следующая страница')!.disabled).toBe(true);
-  await click('Предыдущая страница');
-  expect(host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(true);
+  const customer = [...host.querySelectorAll('select')].find(select => select.querySelector('option[value="NOT_APPROVED"]'))!;
+  await change(customer, 'NOT_APPROVED');
+  expect(api).toHaveBeenCalledWith(first + '&customer=NOT_APPROVED', 'GET', undefined, expect.any(AbortSignal));
+  await act(async () => {checks()[0].click(); await tick();});
+  expect([...checks()].map(input => input.checked)).toEqual([true, true, false]);
+  expect(checks()[2].disabled).toBe(true);
+  expect(host.textContent).toContain('Выбрано: 2');
+  expect(host.querySelector('a[href="/arm2/veh/VEH-000102/documents/DOCUMENT-000002"]')?.getAttribute('target')).toBe('_blank');
+  await act(async () => {checks()[0].click(); await tick();});
+  expect(host.textContent).toContain('Выбрано: 1');
 });
 
 it('shows the retained letter outcome and deletion event when the server replays a completed command', async () => {
   vi.mocked(api).mockImplementation(async path => {
-    if (path.includes('/candidates')) return [ready];
+    if (path.includes('/candidates')) return candidatePage([ready]);
     if (path.endsWith('/letter')) return {request_id: request.id, current_object:{state:'DELETED',event_id:6}};
     if (path.endsWith('/history/events/6')) return {changes:{version:{before:1,after:null}}};
     throw Error(path);
   });
-  await mount(<NewApproval/>);
+  await mount(<NewApproval can={can}/>);
   const inputs = host.querySelectorAll<HTMLInputElement>('input:not([type=checkbox])');
   await change(inputs[0], 'К-1'); await change(inputs[1], 'К-2');
   await act(async () => {host.querySelector<HTMLInputElement>('input[type=checkbox]')!.click(); await tick();});

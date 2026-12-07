@@ -9,12 +9,15 @@ from sqlalchemy import select
 
 from app.arm2 import approval_store as store
 from app.arm2 import document_file_storage as files
-from app.arm2.approval_models import ApprovalRequest
+from app.arm2.approval_models import ApprovalDecision, ApprovalRequest
 from app.arm2.document_file_models import DocumentFile
 from app.arm2.document_file_routes import protected_response, translated
+from app.arm2.document_kind_models import DocumentKind
+from app.arm2.document_models import Document
 from app.arm2.file_read_guard import protected_read
 from app.arm2.http_limits import bounded_route
 from app.arm2.object_save import ObjectAuthorizationError, ObjectNotFoundError
+from app.arm2.read_routes import Limit, Offset, VehicleSearch, _page
 from app.arm2.schemas import RawReference
 from app.arm2.vehicle_models import Vehicle
 from app.auth import CurrentUser, Db, check_permission
@@ -90,6 +93,52 @@ def candidates(db: Db, user: CurrentUser, offset: int = 0):
             except ObjectAuthorizationError:
                 continue
         return result
+
+    return translated(db, operation)
+
+
+@router.get("/approvals/candidates/search")
+def search_candidates(
+    db: Db, user: CurrentUser, search: VehicleSearch, limit: Limit = PAGE_SIZE, offset: Offset = 0,
+    customer: Literal["NOT_APPROVED", "NO_DECISION", "PENDING", "APPROVED", "REJECTED"] | None = None,
+):
+    def operation():
+        check_permission(user, Permission.ARM2_DOCUMENT_VIEW)
+        stmt = search.statement.where(*search.selected.values())
+        if customer:
+            decision = store.current_customer_decision(Vehicle, ApprovalDecision.state).correlate(Vehicle).scalar_subquery()
+            if customer == "NOT_APPROVED":
+                stmt = stmt.where(decision.is_distinct_from("APPROVED"))
+            elif customer == "NO_DECISION":
+                stmt = stmt.where(decision.is_(None))
+            else:
+                stmt = stmt.where(decision == customer)
+        page = _page(db, stmt, Vehicle, search.order, search.direction, limit, offset)
+        items = []
+        for vehicle in page["items"]:
+            try:
+                ready = store.readiness(db, user, vehicle["id"])
+            except (ObjectAuthorizationError, ObjectNotFoundError):
+                continue
+            if ready["document_id"]:
+                reference = {"id": ready["document_id"], "label": "Тарировка"}
+            else:
+                # Other document cards can be opened from the list, but do not qualify the vehicle.
+                document = db.execute(
+                    select(Document.id, DocumentKind.name.label("label"))
+                    .join(DocumentKind, DocumentKind.id == Document.kind_ref)
+                    .where(
+                        Document.parent_type == "VEH",
+                        Document.parent_id == vehicle["id"],
+                        Document.archive_state == "Неархивный",
+                        Document.current_revision_id.is_not(None),
+                    )
+                    .order_by((DocumentKind.name == "Тарировка").desc(), Document.id)
+                    .limit(1)
+                ).mappings().first()
+                reference = dict(document) if document else None
+            items.append({**ready, "type_name": vehicle["type_name"], "document": reference})
+        return {**page, "items": items}
 
     return translated(db, operation)
 

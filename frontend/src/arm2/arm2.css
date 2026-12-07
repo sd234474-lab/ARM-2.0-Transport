@@ -33,6 +33,13 @@
 .arm2-catalog-table th { background:var(--arm2-catalog-tint); font-size:.85rem; font-weight:600; }
 .arm2-catalog-table td { vertical-align:middle; padding-block:13px; }
 .arm2-catalog-table tbody tr:last-child td { border-bottom:0; }
+.arm2-approval-candidates table { min-width:760px; }
+.arm2-approval-candidates :is(th,td) { padding:8px 10px; }
+.arm2-approval-candidates .checkbox { margin:0; }
+.arm2-approval-candidates input[type=checkbox] { width:1rem; height:1rem; min-width:0; min-height:0; margin:0; padding:0; accent-color:var(--arm2-catalog-accent); }
+.arm2-approval-candidates small { display:block; margin-top:3px; color:var(--muted,#66736e); }
+.arm2-approval-candidates a { text-decoration:underline; text-underline-offset:2px; }
+.arm2-approval-nowrap { white-space:nowrap; }
 .arm2-catalog-row { cursor:pointer; }
 .arm2-catalog-header { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; margin:16px 0; }
 .arm2-catalog-header h2 { margin:0; }

@@ -2,11 +2,14 @@ import {useEffect, useRef, useState} from 'react';
 import {Link, useNavigate, useParams} from 'react-router-dom';
 import {api, ApiError} from '../api';
 import {apiUrl} from '../workspace';
+import {pageSize} from './api';
 import type {CurrentObject, DocumentFile} from './api';
 import type {CalibrationState} from './Calibration';
 import {openFilePreview} from './filePreviewWindow';
+import {plateLabel, VehicleFilterFields, vehicleFilterKeys} from './SearchCatalog';
 import {CatalogHeader, ErrorMessage, History, Pagination, ReferenceLabel, useAlive, useLoad} from './shared';
 import {useDraftCache, useDraftGuard} from './useDraftGuard';
+import type {Can} from './Workspace';
 
 interface Decision {id: string; vehicle_id: string; plate_number: string; volume_m3: number; state: string; version: number; response_file_id: string | null; decided_at: string | null; decided_by: number | null}
 interface Approval {id: string; version: number; contract_number_1: string; contract_number_2: string; created_at: string; author_id: number; letter_file_id: string; package_file_id: string; response_file_ids: string[]; files: DocumentFile[]; decisions: Decision[]}
@@ -14,6 +17,7 @@ import { DeletionMark } from './Deletion';
 
 const endpoint = '/arm2/approvals';
 const stateName = (value: string) => ({PENDING: 'Ожидает ответа', APPROVED: 'Согласовано', REJECTED: 'Отклонено'}[value] ?? value);
+const letterLimit = 100;
 export default function Approvals({editable}: {editable: boolean}) {
   const [offset, setOffset] = useState(0);
   const result = useLoad(signal => api<Approval[]>(endpoint + '?offset=' + offset, 'GET', undefined, signal), [offset]);
@@ -21,17 +25,42 @@ export default function Approvals({editable}: {editable: boolean}) {
 }
 
 interface LetterDraft {first: string; second: string; selection: CalibrationState[]; key: string}
-export function NewApproval() {
+interface Candidate extends CalibrationState {type_name: string | null; document: {id: string; label: string} | null}
+
+export function NewApproval({can}: {can: Can}) {
   const cache = useDraftCache<LetterDraft>();
   useEffect(() => {cache.delete("approval:letter");}, [cache]);
   const [draft, setDraft] = useState<LetterDraft>(() => cache.get("approval:letter") ?? {first: '', second: '', selection: [], key: crypto.randomUUID()});
   const [offset, setOffset] = useState(0), [busy, setBusy] = useState(false), [error, setError] = useState<unknown>();
+  const [filters, setFilters] = useState<Record<string, string>>({state: 'Действующая'});
   const [completed, setCompleted] = useState<{request_id: string; current_object: CurrentObject}>();
   const inFlight = useRef(false), alive = useAlive(), navigate = useNavigate();
   const dirty = !!draft.first || !!draft.second || !!draft.selection.length || busy;
   const guard = useDraftGuard(dirty, () => {cache.set("approval:letter", draft);}, () => {cache.delete("approval:letter");});
-  const result = useLoad(signal => api<CalibrationState[]>(endpoint + '/candidates?offset=' + offset, 'GET', undefined, signal), [offset]);
+  const params = new URLSearchParams({offset: String(offset)});
+  for (const key of [...vehicleFilterKeys, 'customer']) {
+    const value = filters[key];
+    if (value && value !== 'ALL') params.set(key, value);
+  }
+  const query = params.toString();
+  const result = useLoad(signal => api<{items: Candidate[]; matched: number}>(endpoint + '/candidates/search?' + query, 'GET', undefined, signal), [query]);
+  const rows = result.data?.items ?? [];
+  const ids = new Set(draft.selection.map(row => row.vehicle_id));
+  const eligible = rows.filter(row => row.letter_eligible);
+  const available = eligible.filter(row => !ids.has(row.vehicle_id));
+  const allSelected = eligible.length > 0 && available.length === 0;
+  const selectedOutsidePage = ids.size - rows.filter(row => ids.has(row.vehicle_id)).length;
+  const remaining = letterLimit - ids.size;
   const change = (next: Partial<LetterDraft>) => {setDraft({...draft, ...next, key: crypto.randomUUID()}); setError(undefined);};
+  const filter = (values: Record<string, string>) => {setFilters(previous => ({...previous, ...values})); setOffset(0);};
+  const selectPage = () => {
+    if (allSelected) {
+      const visible = new Set(eligible.map(row => row.vehicle_id));
+      change({selection: draft.selection.filter(row => !visible.has(row.vehicle_id))});
+    } else if (available.length <= remaining) {
+      change({selection: [...draft.selection, ...available]});
+    }
+  };
   const submit = async () => {
     if (inFlight.current || !draft.first.trim() || !draft.second.trim() || !draft.selection.length) return;
     inFlight.current = true; setBusy(true); setError(undefined);
@@ -53,11 +82,63 @@ export function NewApproval() {
   return <section><Link to="/arm2/approvals">← К заявкам</Link><h2>Одно письмо по двум контрактам</h2><ErrorMessage error={error}/><ErrorMessage error={result.error} retry={result.reload}/><fieldset disabled={busy}>
     <div className="arm2-grid"><label>Первый номер контракта *<input maxLength={160} value={draft.first} onChange={e => change({first: e.target.value})}/></label><label>Второй номер контракта *<input maxLength={160} value={draft.second} onChange={e => change({second: e.target.value})}/></label></div>
     <p>Оба номера войдут в шапку одного письма. Решение заказчика принимается один раз по каждой машине и её характеристикам.</p>
-    {result.data?.map(row => <div className="arm2-actions" key={row.vehicle_id}><label><input type="checkbox" disabled={!row.letter_eligible || (draft.selection.length >= 100 && !draft.selection.some(v => v.vehicle_id === row.vehicle_id))} checked={draft.selection.some(v => v.vehicle_id === row.vehicle_id)} onChange={e => change({selection: e.target.checked ? [...draft.selection, row] : draft.selection.filter(v => v.vehicle_id !== row.vehicle_id)})}/>{row.name} · {row.plate_number} · {row.volume_m3 ?? '—'} м³</label>{row.document_id && <Link to={`/arm2/veh/${row.vehicle_id}/documents/${row.document_id}`}>Тарировка</Link>}{!row.letter_eligible && <span>{row.reasons.join('; ')}</span>}</div>)}
-    {result.data && <Pagination offset={offset} count={result.data.length} change={setOffset}/>}
-    <p>Выбрано: {draft.selection.length}. Это допуск к письму; полная готовность к работе здесь не подтверждается.</p>
-    <button type="button" disabled={!draft.first.trim() || !draft.second.trim() || !draft.selection.length} onClick={() => void submit()}>{busy ? 'Выпускаем письмо и комплект…' : error ? 'Повторить ту же команду' : 'Выпустить PDF и ZIP'}</button>
-    <button type="button" onClick={() => {guard.current = false; cache.delete("approval:letter"); setDraft({first: '', second: '', selection: [], key: crypto.randomUUID()});}}>Очистить выбор</button>
+    <div className="arm2-grid arm2-filters">
+      <VehicleFilterFields can={can} get={key => filters[key] || ''} change={filter}>
+        <label className="arm2-field">Wialon<select value={filters.wialon || ''} onChange={e => filter({wialon: e.target.value})}>
+          <option value="">Любой</option><option value="present">С Wialon ID</option><option value="missing">Без Wialon ID</option>
+        </select></label>
+        <label className="arm2-field">Решение заказчика<select value={filters.customer || ''} onChange={e => filter({customer: e.target.value})}>
+          <option value="">Все решения</option><option value="NOT_APPROVED">Не согласовано</option>
+          <option value="NO_DECISION">Нет решения</option><option value="PENDING">Ожидает ответа</option>
+          <option value="APPROVED">Согласовано</option><option value="REJECTED">Отклонено</option>
+        </select></label>
+      </VehicleFilterFields>
+    </div>
+    {result.loading && <p role="status">Загружаем технику…</p>}
+    {result.data && <>
+      <p className="arm2-counts">Найдено: {result.data.matched}</p>
+      {rows.length ? <div className="arm2-table arm2-catalog-table arm2-approval-candidates"><table>
+        <thead><tr>
+          <th scope="col"><label className="checkbox">
+            <input type="checkbox" checked={allSelected}
+              ref={input => {if (input) input.indeterminate = !allSelected && available.length < eligible.length;}}
+              disabled={!eligible.length || (!allSelected && available.length > remaining)} onChange={selectPage}/>
+            Выбрать все на странице
+          </label></th>
+          <th scope="col">Имя техники</th><th scope="col">Госномер</th><th scope="col">Документ</th>
+          <th scope="col">Объём, м³</th><th scope="col">Решение заказчика</th><th scope="col">К письму</th>
+        </tr></thead>
+        <tbody>{rows.map(row => {
+          const path = '/arm2/veh/' + encodeURIComponent(row.vehicle_id);
+          const selected = ids.has(row.vehicle_id);
+          const state = row.customer.state ? stateName(row.customer.state) : 'Нет решения';
+          return <tr key={row.vehicle_id}>
+            <td><input type="checkbox" aria-label={`Выбрать ${row.name}, ${plateLabel(row.plate_number)}`}
+              checked={selected} disabled={!selected && (!row.letter_eligible || remaining === 0)}
+              onChange={e => change({selection: e.target.checked ? [...draft.selection, row] :
+                draft.selection.filter(item => item.vehicle_id !== row.vehicle_id)})}/></td>
+            <td><Link to={path} target="_blank" rel="noopener noreferrer">{row.name}</Link>
+              {row.type_name && <small>{row.type_name}</small>}</td>
+            <td className="arm2-approval-nowrap">{plateLabel(row.plate_number)}</td>
+            <td>{row.document ? <Link to={`${path}/documents/${encodeURIComponent(row.document.id)}`}
+              target="_blank" rel="noopener noreferrer">{row.document.label}</Link> : '—'}</td>
+            <td>{row.volume_m3?.toLocaleString('ru-RU') ?? '—'}</td>
+            <td>{row.customer.request_id ? <Link to={`/arm2/approvals/${encodeURIComponent(row.customer.request_id)}`}
+              target="_blank" rel="noopener noreferrer">{state}</Link> : state}</td>
+            <td>{row.letter_eligible ? 'Готова' : <>Недоступна<small>{row.reasons.join('. ')}</small></>}</td>
+          </tr>;
+        })}</tbody>
+      </table></div> : <p>По заданным условиям техники нет</p>}
+      {offset + pageSize < result.data.matched || offset > 0 ?
+        <Pagination offset={offset} count={rows.length} hasNext={offset + pageSize < result.data.matched} change={setOffset}/> : null}
+      {!allSelected && available.length > remaining && <p>Для выбора всей страницы не хватает мест в письме. Выберите машины по отдельности.</p>}
+    </>}
+    <p role="status">Выбрано: {ids.size} из {letterLimit}{selectedOutsidePage > 0 && ` · вне текущей страницы: ${selectedOutsidePage}`}</p>
+    <div className="arm2-actions">
+      <button className="arm2-primary" type="button" disabled={!draft.first.trim() || !draft.second.trim() || !draft.selection.length}
+        onClick={() => void submit()}>{busy ? 'Выпускаем письмо и комплект…' : error ? 'Повторить ту же команду' : 'Выпустить PDF и ZIP'}</button>
+      <button type="button" disabled={!draft.selection.length} onClick={() => change({selection: []})}>Очистить выбор</button>
+    </div>
   </fieldset></section>;
 }
 

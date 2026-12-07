@@ -208,27 +208,29 @@ def calibration_document(db, user, vehicle_id, document_id, *, edit=False, lock=
     return document, originals
 
 
+def current_customer_decision(vehicle, *columns):
+    return (
+        select(*columns)
+        .join(ApprovalRequest, ApprovalRequest.id == ApprovalDecision.request_id)
+        .where(
+            ApprovalDecision.vehicle_id == vehicle.id,
+            ApprovalDecision.plate_number == vehicle.plate_number,
+            ApprovalDecision.volume_m3 == vehicle.calibration_m3,
+        )
+        .order_by(
+            (ApprovalDecision.state == "PENDING").asc(),
+            ApprovalDecision.decided_at.desc().nullslast(),
+            ApprovalRequest.created_at.desc(),
+            ApprovalDecision.id.desc(),
+        )
+        .limit(1)
+    )
+
+
 def customer_state(db, vehicle):
     if vehicle.calibration_m3 is None:
         return {"state": None, "request_id": None, "decision_id": None}
-    rows = list(
-        db.scalars(
-            select(ApprovalDecision)
-            .join(ApprovalRequest, ApprovalRequest.id == ApprovalDecision.request_id)
-            .where(
-                ApprovalDecision.vehicle_id == vehicle.id,
-                ApprovalDecision.plate_number == vehicle.plate_number,
-                ApprovalDecision.volume_m3 == vehicle.calibration_m3,
-            )
-            .order_by(
-                ApprovalDecision.decided_at.desc().nullslast(),
-                ApprovalRequest.created_at.desc(),
-                ApprovalDecision.id.desc(),
-            )
-        )
-    )
-    terminal = next((r for r in rows if r.state != "PENDING"), None)
-    row = terminal or (rows[0] if rows else None)
+    row = db.scalar(current_customer_decision(vehicle, ApprovalDecision))
     return {
         "state": row.state if row else None,
         "request_id": row.request_id if row else None,

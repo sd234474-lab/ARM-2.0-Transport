@@ -40,7 +40,7 @@ export default function Workspace({can, userLookupAllowed = false}: {can: Can; u
     {can('arm2_cp_view') && <Route path="questionnaires" element={<Questionnaire can={can}/>}/>}
     <Route path="cp/documents" element={<PartyDocuments key="CP" kind="CP" can={can}/>}/>
     <Route path="org/documents" element={<PartyDocuments key="ORG" kind="ORG" can={can}/>}/>
-    {can('arm2_veh_view') && can('arm2_document_view') && <><Route path="approvals" element={<Approvals editable={can('arm2_veh_edit')&&can('arm2_document_edit')}/>}/><Route path="approvals/:id" element={<ApprovalRoute editable={can('arm2_veh_edit')&&can('arm2_document_edit')}/>}/>{can('arm2_veh_edit')&&can('arm2_document_edit')&&<Route path="approvals/new" element={<NewApproval/>}/>}</>}
+    {can('arm2_veh_view') && can('arm2_document_view') && <><Route path="approvals" element={<Approvals editable={can('arm2_veh_edit')&&can('arm2_document_edit')}/>}/><Route path="approvals/:id" element={<ApprovalRoute editable={can('arm2_veh_edit')&&can('arm2_document_edit')}/>}/>{can('arm2_veh_edit')&&can('arm2_document_edit')&&<Route path="approvals/new" element={<NewApproval can={can}/>}/>}</>}
     {docView && <Route path="document-kinds/*" element={<DocumentKinds editable={docEdit}/>}/>}
     <Route path="*" element={visible[0] ? <Navigate to={link(visible[0])} replace/> : docView ? <Navigate to="/arm2/document-kinds" replace/> : <p>Нет прав на просмотр справочников АРМ 2.0</p>}/>
   </Routes></section></UserLookupAllowed.Provider></OwnerDraftContext.Provider></DeletionPermissions.Provider></DraftScope>;

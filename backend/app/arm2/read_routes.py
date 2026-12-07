@@ -1,10 +1,12 @@
 """B1 read models. Legacy list/write contracts and the SAVE kernel are unchanged."""
 import re
+from dataclasses import dataclass
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import case, func, literal, or_, select, true
+from sqlalchemy.sql import ColumnElement, Select
 
 from app.arm2.counterparty_models import Counterparty
 from app.arm2.counterparty_rules import PERSON, counterparty_response
@@ -96,17 +98,25 @@ def _missing(column):
     return or_(column.is_(None), func.trim(column) == '')
 
 
-@router.get('/vehicles/search', response_model=VehiclePage)
-def search_vehicles(
-    db: Db, user: CurrentUser, q: TextQuery = '', limit: Limit = 100, offset: Offset = 0,
+@dataclass(frozen=True)
+class VehicleSearchQuery:
+    statement: Select
+    order: ColumnElement
+    direction: Direction
+    selected: dict[str, ColumnElement]
+    facets: dict[str, dict[str, ColumnElement]]
+
+
+def vehicle_search_query(
+    db: Db, user: CurrentUser, q: TextQuery = '',
     type_id: Annotated[str | None, Query(pattern=id_pattern("TYPE"))] = None,
     owner_kind: Literal['CP', 'ORG', 'NONE'] | None = None,
     owner_id: Annotated[str | None, Query(pattern=id_pattern("CP", "ORG"))] = None,
     state: Literal['Действующая', 'Архивная'] | None = None,
     sort: Literal['name', 'plate_number', 'type', 'owner', 'accounting_state'] = 'name',
     direction: Direction = 'asc',
-    wialon: Literal['missing'] | None = None,
-):
+    wialon: Literal['missing', 'present'] | None = None,
+) -> VehicleSearchQuery:
     check_permission(user, Permission.ARM2_VEH_VIEW)
     type_view = has_permission(user, Permission.ARM2_TYPE_VIEW)
     cp_view = has_permission(user, Permission.ARM2_CP_VIEW)
@@ -151,17 +161,26 @@ def search_vehicles(
         column = Vehicle.owner_cp_id if owner_kind == 'CP' else Vehicle.owner_org_id
         selected['owner'] = column == owner_id if owner_id else column.is_not(None)
     if wialon:
-        selected['wialon'] = no_wialon
+        selected['wialon'] = no_wialon if wialon == 'missing' else ~no_wialon
     sorts = {'name': Vehicle.name, 'plate_number': Vehicle.plate_number, 'type': VehicleType.name,
              'owner': owner_name, 'accounting_state': Vehicle.accounting_state}
-    stmt, facets = _with_facets(db, stmt, selected, {
+    facets = {
         'state': {'all_states': true(), 'active': Vehicle.accounting_state == 'Действующая',
                   'archived': Vehicle.accounting_state == 'Архивная'},
         'owner': {'no_owner': no_owner}, 'wialon': {'no_wialon': no_wialon},
         'legacy': {'without_owner': no_owner, 'without_wialon': no_wialon},
-    })
+    }
+    return VehicleSearchQuery(stmt, sorts[sort], direction, selected, facets)
+
+
+VehicleSearch = Annotated[VehicleSearchQuery, Depends(vehicle_search_query)]
+
+
+@router.get('/vehicles/search', response_model=VehiclePage)
+def search_vehicles(db: Db, search: VehicleSearch, limit: Limit = 100, offset: Offset = 0):
+    stmt, facets = _with_facets(db, search.statement, search.selected, search.facets)
     without_owner, without_wialon = facets.pop('without_owner'), facets.pop('without_wialon')
-    return {**_page(db, stmt, Vehicle, sorts[sort], direction, limit, offset),
+    return {**_page(db, stmt, Vehicle, search.order, search.direction, limit, offset),
             'facets': facets, 'without_owner': without_owner, 'without_wialon': without_wialon}
 
 
