@@ -65,6 +65,23 @@ it('takes eligibility only from the server and sends one letter with two header 
   expect(commands[0]).not.toHaveProperty('contract_ids');
 });
 
+it('explains a sender validation error in Russian and retains the entered letter', async () => {
+  vi.mocked(api).mockImplementation(async path => {
+    if (path.includes('/candidates')) return candidatePage([ready]);
+    throw new ApiError(422, [{loc: ['body', 'layout', 'sender'], type: 'letter_text_lines', ctx: {max_lines: 32}, input: 'private value'}]);
+  });
+  await mount(<NewApproval can={can}/>);
+  const inputs = host.querySelectorAll<HTMLInputElement>('input:not([type=checkbox])');
+  await change(inputs[0], 'К-1'); await change(inputs[1], 'К-2');
+  const sender = host.querySelector('textarea')!;
+  await change(sender, 'Тестовый отправитель');
+  await act(async () => {host.querySelectorAll<HTMLInputElement>('input[type=checkbox]')[1].click(); await tick();});
+  await click('Выпустить PDF и ZIP');
+  expect(host.querySelector('[role=alert]')?.textContent).toContain('Шапка отправителя: не более 32 строк.');
+  expect(host.textContent).not.toContain('private value');
+  expect(sender.value).toBe('Тестовый отправитель');
+});
+
 it('preserves selection across pages, filters on the server and selects only eligible rows on the page', async () => {
   const first = `/arm2/approvals/candidates/search?offset=0&state=${encodeURIComponent('Действующая')}`;
   const second = first.replace('offset=0', 'offset=100');

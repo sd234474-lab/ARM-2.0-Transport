@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from PIL import ImageDraw
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from test_arm2_document_api import api as api
 from test_arm2_document_file_api import accept, bundle, pdf, png, stage
@@ -110,6 +111,20 @@ def test_letter_repeats_table_heading_and_preserves_every_row(tmp_path, monkeypa
     assert path.read_bytes().startswith(b"%PDF-")
 
 
+def test_letter_sender_preserves_pasted_text_and_reports_specific_validation():
+    from app.arm2.approval_routes import LetterLayout
+
+    layout = LetterLayout(sender="Имя\tорганизации\r\nАдрес\vИНН\r\nЯчейка\aКПП\fТелефон")
+    assert layout.sender == "Имя организации\nАдрес\nИНН\nЯчейка\nКПП\nТелефон"
+    with pytest.raises(ValidationError) as error:
+        LetterLayout(sender="ИНН\0 1234")
+    assert error.value.errors()[0]["type"] == "letter_text_control"
+    with pytest.raises(ValidationError) as error:
+        LetterLayout(sender="\n".join(["Строка"] * 33))
+    assert error.value.errors()[0]["type"] == "letter_text_lines"
+    assert error.value.errors()[0]["ctx"] == {"max_lines": 32}
+
+
 def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa, monkeypatch):
     c, db, user, parents, kind, fake = qa
     vehicles = prepare(qa)
@@ -122,7 +137,8 @@ def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa, monkeypat
 
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", draw)
     body, response = letter(c, vehicles, layout={
-        "sender": "Тестовый отправитель\nРеквизиты отправителя",
+        "sender": "Тестовый\tотправитель\r\nРеквизиты отправителя\v"
+                  + "\r\n".join(f"Строка {index}" for index in range(1, 13)),
         "recipient": "Тестовый заказчик",
         "date": "2026-12-07",
         "number": "112",
@@ -133,7 +149,8 @@ def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa, monkeypat
     result = ok(response, 201)
     request_id = result["request_id"]
     assert {
-        "Реквизиты отправителя", "Тестовый заказчик", "№ 112 от 07.12.2026", "Согласование самосвалов",
+        "Тестовый отправитель", "Реквизиты отправителя", "Строка 12", "Тестовый заказчик",
+        "№ 112 от 07.12.2026", "Согласование самосвалов",
         "Контракты № К-001 и № К-002", "Просим согласовать машины по справкам.", "Руководитель тестовой организации",
         "Тип ТС", "Тарировка", "Госномер", "25 м³", "Е679РН186", "Транспорт тест",
     } <= set(printed)

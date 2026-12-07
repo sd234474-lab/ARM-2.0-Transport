@@ -61,9 +61,26 @@ export function errorText(error: unknown): string {
   return (messages[error.status] || 'Не удалось выполнить запрос.') + detail;
 }
 
+const letterFieldLabels: Record<string, string> = {
+  sender: 'Шапка отправителя', recipient: 'Адресат', number: 'Номер письма', date: 'Дата письма',
+  subject: 'Тема письма', body: 'Текст письма', signature: 'Подписант',
+};
+
 function validationText(detail: unknown): string {
   if (Array.isArray(detail)) return detail.map(item => {
-    const field = Array.isArray(item.loc) ? item.loc.at(-1) : '';
+    const loc = Array.isArray(item?.loc) ? item.loc : [];
+    const field = loc.at(-1) ?? '';
+    const label = loc.at(-2) === 'layout' ? letterFieldLabels[field] : undefined;
+    if (label) {
+      if (item.type === 'letter_text_control') return `${label}: удалите непечатаемые символы или вставьте текст без форматирования.`;
+      if (item.type === 'letter_text_lines' && Number.isSafeInteger(item.ctx?.max_lines)) {
+        return item.ctx.max_lines === 1 ? `${label}: введите значение в одну строку.` : `${label}: не более ${item.ctx.max_lines} строк.`;
+      }
+      if (item.type === 'string_too_long' && Number.isSafeInteger(item.ctx?.max_length)) return `${label}: не более ${item.ctx.max_length} символов.`;
+      if (item.type === 'string_too_short') return `${label}: заполните поле.`;
+      if (field === 'date') return `${label}: укажите действительную дату.`;
+      return `${label}: проверьте формат и заполнение.`;
+    }
     return `${labels[field] || field || 'Поле'}: проверьте формат и заполнение`;
   }).join('; ');
   if (typeof detail !== 'string') return 'Проверьте формат и заполнение реквизитов.';

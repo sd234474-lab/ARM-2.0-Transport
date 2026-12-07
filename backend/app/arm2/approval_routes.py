@@ -6,6 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import Field, StrictFloat, StrictInt, field_validator
+from pydantic_core import PydanticCustomError
 from sqlalchemy import select
 
 from app.arm2 import approval_store as store
@@ -45,6 +46,10 @@ class Selection(StrictModel):
     vehicle_version: StrictInt = Field(gt=0)
 
 
+_LETTER_PASTE_WHITESPACE = str.maketrans({"\r": "\n", "\t": " ", "\v": "\n", "\f": "\n", "\a": "\n"})
+_LETTER_LINE_LIMITS = {"sender": 32, "recipient": 16, "body": 64, "signature": 12}
+
+
 class LetterLayout(StrictModel):
     sender: str = Field(default="", max_length=1200)
     recipient: str = Field(default="", max_length=600)
@@ -54,15 +59,18 @@ class LetterLayout(StrictModel):
     body: str = Field(default=DEFAULT_BODY, max_length=4000)
     signature: str = Field(default="", max_length=400)
 
-    @field_validator("sender", "recipient", "number", "subject", "body", "signature")
+    @field_validator("sender", "recipient", "number", "subject", "body", "signature", mode="before")
     @classmethod
     def plain_text(cls, value, info):
-        value = value.replace("\r\n", "\n").replace("\r", "\n").strip()
-        limit = {"sender": 12, "recipient": 8, "body": 24, "signature": 4}.get(info.field_name, 1)
-        if value.count("\n") >= limit or any(ord(char) < 32 and char != "\n" for char in value):
-            raise ValueError(f"Допустимый текст без управляющих символов, до {limit} строк")
-        if info.field_name == "subject" and not value:
-            raise ValueError("Укажите тему письма")
+        if not isinstance(value, str):
+            return value
+        value = value.replace("\r\n", "\n").translate(_LETTER_PASTE_WHITESPACE)
+        if any(ord(char) < 32 and char != "\n" for char in value):
+            raise PydanticCustomError("letter_text_control", "В тексте остались непечатаемые символы")
+        value = value.strip()
+        limit = _LETTER_LINE_LIMITS.get(info.field_name, 1)
+        if value.count("\n") >= limit:
+            raise PydanticCustomError("letter_text_lines", "Допускается не более {max_lines} строк", {"max_lines": limit})
         return value
 
 
