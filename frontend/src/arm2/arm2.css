@@ -40,6 +40,10 @@
 .arm2-approval-candidates small { display:block; margin-top:3px; color:var(--muted,#66736e); }
 .arm2-approval-candidates a { text-decoration:underline; text-underline-offset:2px; }
 .arm2-approval-nowrap { white-space:nowrap; }
+.arm2-approval-letter { padding:12px 14px; border:1px solid var(--border,#8886); border-radius:9px; }
+.arm2-approval-letter summary { cursor:pointer; font-weight:600; }
+.arm2-approval-letter .arm2-grid { margin:8px 0; gap:12px; }
+.arm2-approval-letter textarea { width:100%; min-width:0; resize:vertical; }
 .arm2-catalog-row { cursor:pointer; }
 .arm2-catalog-header { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; margin:16px 0; }
 .arm2-catalog-header h2 { margin:0; }

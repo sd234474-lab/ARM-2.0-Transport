@@ -24,18 +24,29 @@ export default function Approvals({editable}: {editable: boolean}) {
   return <section><CatalogHeader title="Согласование с заказчиком">{editable && <Link className="arm2-create" to="/arm2/approvals/new">Новое письмо</Link>}</CatalogHeader><ErrorMessage error={result.error} retry={result.reload}/>{result.data && <><ul>{result.data.map(row => <li key={row.id}><Link to={'/arm2/approvals/' + row.id}>{row.id} · {row.contract_number_1} / {row.contract_number_2}</Link> · {new Date(row.created_at).toLocaleString('ru-RU')} · Машин: {row.decisions.length}</li>)}</ul>{!result.data.length && <p>Заявок на этой странице нет</p>}<Pagination offset={offset} count={result.data.length} change={setOffset}/></>}</section>;
 }
 
-interface LetterDraft {first: string; second: string; selection: CalibrationState[]; key: string}
+interface LetterLayout {
+  sender: string; recipient: string; number: string; date: string;
+  subject: string; body: string; signature: string;
+}
+interface LetterDraft {first: string; second: string; selection: CalibrationState[]; key: string; layout?: LetterLayout}
 interface Candidate extends CalibrationState {type_name: string | null; document: {id: string; label: string} | null}
 
 export function NewApproval({can}: {can: Can}) {
   const cache = useDraftCache<LetterDraft>();
   useEffect(() => {cache.delete("approval:letter");}, [cache]);
   const [draft, setDraft] = useState<LetterDraft>(() => cache.get("approval:letter") ?? {first: '', second: '', selection: [], key: crypto.randomUUID()});
+  const [defaultLayout] = useState<LetterLayout>(() => ({
+    sender: '', recipient: '', number: '', date: new Intl.DateTimeFormat('sv-SE').format(new Date()),
+    subject: 'О согласовании техники',
+    body: 'Просим согласовать технику по указанным контрактам. Объёмы кузовов приведены по справкам о тарировке.',
+    signature: '',
+  }));
+  const layout = draft.layout ?? defaultLayout;
   const [offset, setOffset] = useState(0), [busy, setBusy] = useState(false), [error, setError] = useState<unknown>();
   const [filters, setFilters] = useState<Record<string, string>>({state: 'Действующая'});
   const [completed, setCompleted] = useState<{request_id: string; current_object: CurrentObject}>();
   const inFlight = useRef(false), alive = useAlive(), navigate = useNavigate();
-  const dirty = !!draft.first || !!draft.second || !!draft.selection.length || busy;
+  const dirty = !!draft.first || !!draft.second || !!draft.selection.length || !!draft.layout || busy;
   const guard = useDraftGuard(dirty, () => {cache.set("approval:letter", draft);}, () => {cache.delete("approval:letter");});
   const params = new URLSearchParams({offset: String(offset)});
   for (const key of [...vehicleFilterKeys, 'customer']) {
@@ -52,6 +63,7 @@ export function NewApproval({can}: {can: Can}) {
   const selectedOutsidePage = ids.size - rows.filter(row => ids.has(row.vehicle_id)).length;
   const remaining = letterLimit - ids.size;
   const change = (next: Partial<LetterDraft>) => {setDraft({...draft, ...next, key: crypto.randomUUID()}); setError(undefined);};
+  const editLetter = (field: keyof LetterLayout, value: string) => change({layout: {...layout, [field]: value}});
   const filter = (values: Record<string, string>) => {setFilters(previous => ({...previous, ...values})); setOffset(0);};
   const selectPage = () => {
     if (allSelected) {
@@ -61,12 +73,14 @@ export function NewApproval({can}: {can: Can}) {
       change({selection: [...draft.selection, ...available]});
     }
   };
+  const canIssue = !!(draft.first.trim() && draft.second.trim() && draft.selection.length && layout.subject.trim());
   const submit = async () => {
-    if (inFlight.current || !draft.first.trim() || !draft.second.trim() || !draft.selection.length) return;
+    if (inFlight.current || !canIssue) return;
     inFlight.current = true; setBusy(true); setError(undefined);
     try {
       const value = await api<{request_id: string; current_object?: CurrentObject}>(endpoint + '/letter', 'POST', {command_id: draft.key,
         contract_number_1: draft.first, contract_number_2: draft.second,
+        layout: {...layout, date: layout.date || null},
         vehicles: draft.selection.map(row => ({vehicle_id: row.vehicle_id, vehicle_version: row.vehicle_version}))});
       if (alive.current) {
         guard.current = false;
@@ -134,8 +148,36 @@ export function NewApproval({can}: {can: Can}) {
       {!allSelected && available.length > remaining && <p>Для выбора всей страницы не хватает мест в письме. Выберите машины по отдельности.</p>}
     </>}
     <p role="status">Выбрано: {ids.size} из {letterLimit}{selectedOutsidePage > 0 && ` · вне текущей страницы: ${selectedOutsidePage}`}</p>
+    <details className="arm2-approval-letter">
+      <summary>Шапка и текст письма</summary>
+      <div className="arm2-grid">
+        <label className="arm2-field">Номер письма
+          <input maxLength={100} value={layout.number} onChange={e => editLetter('number', e.target.value)}/>
+        </label>
+        <label className="arm2-field">Дата письма
+          <input type="date" value={layout.date} onChange={e => editLetter('date', e.target.value)}/>
+        </label>
+      </div>
+      <div className="arm2-grid">
+        <label className="arm2-field">Шапка отправителя
+          <textarea rows={3} maxLength={1200} value={layout.sender} onChange={e => editLetter('sender', e.target.value)}/>
+        </label>
+        <label className="arm2-field">Адресат
+          <textarea rows={3} maxLength={600} value={layout.recipient} onChange={e => editLetter('recipient', e.target.value)}/>
+        </label>
+      </div>
+      <label className="arm2-field">Тема письма
+        <input required maxLength={200} value={layout.subject} onChange={e => editLetter('subject', e.target.value)}/>
+      </label>
+      <label className="arm2-field">Текст письма
+        <textarea rows={4} maxLength={4000} value={layout.body} onChange={e => editLetter('body', e.target.value)}/>
+      </label>
+      <label className="arm2-field">Подписант
+        <textarea rows={2} maxLength={400} value={layout.signature} onChange={e => editLetter('signature', e.target.value)}/>
+      </label>
+    </details>
     <div className="arm2-actions">
-      <button className="arm2-primary" type="button" disabled={!draft.first.trim() || !draft.second.trim() || !draft.selection.length}
+      <button className="arm2-primary" type="button" disabled={!canIssue}
         onClick={() => void submit()}>{busy ? 'Выпускаем письмо и комплект…' : error ? 'Повторить ту же команду' : 'Выпустить PDF и ZIP'}</button>
       <button type="button" disabled={!draft.selection.length} onClick={() => change({selection: []})}>Очистить выбор</button>
     </div>

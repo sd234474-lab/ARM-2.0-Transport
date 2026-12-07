@@ -6,6 +6,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from PIL import ImageDraw
 from sqlalchemy import func, select
 from test_arm2_document_api import api as api
 from test_arm2_document_file_api import accept, bundle, pdf, png, stage
@@ -85,13 +86,61 @@ def letter(c, vehicles, **extra):
     return body, c.post("/api/arm2/approvals/letter", json=body)
 
 
-def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa):
+def test_letter_repeats_table_heading_and_preserves_every_row(tmp_path, monkeypatch):
+    from app.arm2.approval_letter import render_letter
+
+    original_text = ImageDraw.ImageDraw.text
+    printed = {}
+
+    def draw(drawer, position, contents, *args, **kwargs):
+        printed.setdefault(drawer, []).append(contents)
+        return original_text(drawer, position, contents, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", draw)
+    rows = [
+        {"type": "Самосвал", "model": "ДлиннаяМаркаБезПробелов" * 2, "plate_number": f"М{i:03}АА186", "volume_m3": 25.5}
+        for i in range(100)
+    ]
+    path = tmp_path / "letter.pdf"
+    render_letter(path, ["58", "60"], rows, layout={"signature": "Тестовый подписант"}, attachment_count=100)
+    tables = [page for page in printed.values() if any(text.startswith("М") and text.endswith("АА186") for text in page)]
+    assert len(tables) > 1 and all("Госномер" in page and "25,5 м³" in page for page in tables)
+    assert all(sum(page.count(row["plate_number"]) for page in tables) == 1 for row in rows)
+    assert sum(page.count("Тестовый подписант") for page in printed.values()) == 1
+    assert path.read_bytes().startswith(b"%PDF-")
+
+
+def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa, monkeypatch):
     c, db, user, parents, kind, fake = qa
     vehicles = prepare(qa)
-    body, response = letter(c, vehicles)
+    original_text = ImageDraw.ImageDraw.text
+    printed = []
+
+    def draw(drawer, position, contents, *args, **kwargs):
+        printed.append(contents)
+        return original_text(drawer, position, contents, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", draw)
+    body, response = letter(c, vehicles, layout={
+        "sender": "Тестовый отправитель\nРеквизиты отправителя",
+        "recipient": "Тестовый заказчик",
+        "date": "2026-12-07",
+        "number": "112",
+        "subject": "Согласование самосвалов",
+        "body": "Просим согласовать машины по справкам.",
+        "signature": "Руководитель тестовой организации",
+    })
     result = ok(response, 201)
     request_id = result["request_id"]
+    assert {
+        "Реквизиты отправителя", "Тестовый заказчик", "№ 112 от 07.12.2026", "Согласование самосвалов",
+        "Контракты № К-001 и № К-002", "Просим согласовать машины по справкам.", "Руководитель тестовой организации",
+        "Тип ТС", "Тарировка", "Госномер", "25 м³", "Е679РН186", "Транспорт тест",
+    } <= set(printed)
+    assert not any(first[0] in line for first in vehicles for line in printed)
     assert ok(c.post("/api/arm2/approvals/letter", json=body), 201) == result
+    altered = {**body, "layout": {**body["layout"], "body": "Другой текст для этого же ключа."}}
+    assert c.post("/api/arm2/approvals/letter", json=altered).status_code == 409
     request = ok(c.get("/api/arm2/approvals/" + request_id))
     assert {file["id"] for file in request["files"]} == {
         request["letter_file_id"],
@@ -108,6 +157,7 @@ def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa):
         assert "manifest.json" in archive.namelist()
         generated = archive.read(next(n for n in archive.namelist() if "Согласование" in n))
         assert generated.startswith(b"%PDF-") and b"%%EOF" in generated[-1024:]
+        assert c.get(f"/api/arm2/approvals/{request_id}/files/{request['letter_file_id']}/download").content == generated
     response_file = png()
     stage_id = str(uuid.uuid4())
     endpoint = f"/api/arm2/approvals/{request_id}"

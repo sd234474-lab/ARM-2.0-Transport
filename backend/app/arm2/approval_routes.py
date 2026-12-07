@@ -1,14 +1,16 @@
 """Bounded subject commands over the shared ARM2 access, errors and B3 file transport."""
 
+from datetime import date as CalendarDate
 from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import Field, StrictFloat, StrictInt
+from pydantic import Field, StrictFloat, StrictInt, field_validator
 from sqlalchemy import select
 
 from app.arm2 import approval_store as store
 from app.arm2 import document_file_storage as files
+from app.arm2.approval_letter import DEFAULT_BODY, DEFAULT_SUBJECT
 from app.arm2.approval_models import ApprovalDecision, ApprovalRequest
 from app.arm2.document_file_models import DocumentFile
 from app.arm2.document_file_routes import protected_response, translated
@@ -43,11 +45,33 @@ class Selection(StrictModel):
     vehicle_version: StrictInt = Field(gt=0)
 
 
+class LetterLayout(StrictModel):
+    sender: str = Field(default="", max_length=1200)
+    recipient: str = Field(default="", max_length=600)
+    number: str = Field(default="", max_length=100)
+    date: CalendarDate | None = None
+    subject: str = Field(default=DEFAULT_SUBJECT, min_length=1, max_length=200)
+    body: str = Field(default=DEFAULT_BODY, max_length=4000)
+    signature: str = Field(default="", max_length=400)
+
+    @field_validator("sender", "recipient", "number", "subject", "body", "signature")
+    @classmethod
+    def plain_text(cls, value, info):
+        value = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+        limit = {"sender": 12, "recipient": 8, "body": 24, "signature": 4}.get(info.field_name, 1)
+        if value.count("\n") >= limit or any(ord(char) < 32 and char != "\n" for char in value):
+            raise ValueError(f"Допустимый текст без управляющих символов, до {limit} строк")
+        if info.field_name == "subject" and not value:
+            raise ValueError("Укажите тему письма")
+        return value
+
+
 class Letter(StrictModel):
     command_id: UUID
     contract_number_1: str = Field(min_length=1, max_length=160)
     contract_number_2: str = Field(min_length=1, max_length=160)
     vehicles: list[Selection] = Field(min_length=1, max_length=100)
+    layout: LetterLayout | None = None
 
 
 class Decision(StrictModel):
@@ -171,7 +195,7 @@ def letter(body: Letter, request: Request, db: Db, user: CurrentUser):
     return translated(
         db,
         lambda: store.issue_letter(
-            db, user, request.state.login_session.token_hash, body.model_dump(mode="json")
+            db, user, request.state.login_session.token_hash, body.model_dump(mode="json", exclude_none=True)
         ),
     )
 

@@ -36,8 +36,8 @@ afterEach(async () => {await act(async () => root.unmount()); host.remove(); vi.
 async function mount(element: React.ReactNode, path = '/new') {
   await act(async () => {root.render(<MemoryRouter initialEntries={[path]}><Routes><Route path="/new" element={element}/><Route path="/arm2/approvals/:id" element={element}/></Routes></MemoryRouter>); await tick();});
 }
-async function change(input: HTMLInputElement | HTMLSelectElement, value: string) {
-  await act(async () => {Object.getOwnPropertyDescriptor(input instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event(input instanceof HTMLSelectElement ? 'change' : 'input', {bubbles: true})); await tick();});
+async function change(input: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, value: string) {
+  await act(async () => {Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')!.set!.call(input, value); input.dispatchEvent(new Event(input instanceof HTMLSelectElement ? 'change' : 'input', {bubbles: true})); await tick();});
 }
 async function click(text: string) {await act(async () => {[...host.querySelectorAll('button')].find(b => b.textContent === text)!.click(); await tick();});}
 
@@ -54,10 +54,14 @@ it('takes eligibility only from the server and sends one letter with two header 
   expect(checks[2].disabled).toBe(true);
   const inputs = host.querySelectorAll<HTMLInputElement>('input:not([type=checkbox])');
   await change(inputs[0], 'К-1'); await change(inputs[1], 'К-2');
+  await change(host.querySelectorAll('textarea')[0], 'Тестовый отправитель\nАдрес');
+  await change(host.querySelectorAll('textarea')[2], 'Текст согласования.');
   await act(async () => {checks[1].click(); await tick();});
   await click('Выпустить PDF и ZIP'); await click('Повторить ту же команду');
   expect(commands[1]).toEqual(commands[0]);
-  expect(commands[0]).toMatchObject({contract_number_1: 'К-1', contract_number_2: 'К-2', vehicles: [{vehicle_id: 'VEH-000001', vehicle_version: 2}]});
+  expect(commands[0]).toMatchObject({contract_number_1: 'К-1', contract_number_2: 'К-2',
+    layout: {sender: 'Тестовый отправитель\nАдрес', body: 'Текст согласования.'},
+    vehicles: [{vehicle_id: 'VEH-000001', vehicle_version: 2}]});
   expect(commands[0]).not.toHaveProperty('contract_ids');
 });
 

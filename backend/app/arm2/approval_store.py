@@ -35,6 +35,7 @@ from app.arm2.vehicle_models import Vehicle
 from app.arm2.vehicle_models import calibration_matches_document as _confirmed_proof
 from app.arm2.vehicle_type_models import VehicleType
 from app.models import LoginSession
+from app.permissions import Permission, has_permission
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
@@ -436,6 +437,25 @@ def publish_files(db, request_id, plans):
     db.flush()
 
 
+def letter_rows(db, user, snapshots):
+    visible_type = has_permission(user, Permission.ARM2_TYPE_VIEW)
+    details = {
+        vehicle_id: (model, type_name)
+        for vehicle_id, model, type_name in db.execute(
+            select(Vehicle.id, Vehicle.model, VehicleType.name)
+            .outerjoin(VehicleType, VehicleType.id == Vehicle.type_id)
+            .where(Vehicle.id.in_([item["vehicle_id"] for item in snapshots]))
+        )
+    }
+    return [
+        {
+            **item, "model": details[item["vehicle_id"]][0],
+            "type": details[item["vehicle_id"]][1] if visible_type else None,
+        }
+        for item in snapshots
+    ]
+
+
 def issue_letter(db, user, session_hash, command):
     from app.arm2.approval_letter import render_letter, render_package
 
@@ -454,7 +474,10 @@ def issue_letter(db, user, session_hash, command):
             letter_path, package_path = files.fresh_path(), files.fresh_path()
             plans = []
             try:
-                render_letter(letter_path, numbers, snapshots)
+                render_letter(
+                    letter_path, numbers, letter_rows(db, user, snapshots),
+                    layout=payload.get("layout"), attachment_count=len({original.id for original in originals}),
+                )
                 letter = files.prepare_original(
                     letter_path,
                     file_id=next_id(db, "FILE"),
