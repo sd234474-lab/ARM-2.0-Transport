@@ -1,13 +1,15 @@
-"""Check the real 0075/0076 catalog and preserve populated history."""
+"""Verify reference and correspondence migrations against populated historical schemas."""
 
+from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from alembic.config import Config
-from sqlalchemy import inspect, text
+from sqlalchemy import MetaData, Table, inspect, text
 from test_arm2_bulk import accept as import_row
 from test_arm2_bulk import upload
-from test_arm2_calibration_approval import letter, prepare
+from test_arm2_calibration_approval import prepare
 from test_arm2_deletion import execute, mark, ok, preview
 from test_arm2_document_api import api as api
 from test_arm2_document_file_api import accept, bundle, create, pdf, stage
@@ -19,7 +21,15 @@ from test_arm2_questionnaire_workflow import upload as upload_questionnaire
 from test_arm2_questionnaire_workflow import workbook as questionnaire_workbook
 
 from alembic import command
-from app.arm2.deletion_models import DeletionBatch
+from app.arm2 import document_file_storage as files
+from app.arm2.approval_letter import render_letter, render_package
+from app.arm2.approval_models import ApprovalDecision
+from app.arm2.approval_store import letter_rows, publish_files, selected_snapshots
+from app.arm2.deletion_models import DeletionBatch, DeletionMark
+from app.arm2.deletion_service import public_object
+from app.arm2.history_store import append_history_event
+from app.arm2.ids import next_id
+from app.arm2.vehicle_type_models import VehicleType
 from app.config import settings
 
 TARGETS = {
@@ -51,10 +61,15 @@ def inventory(engine):
     }
 
 
-def snapshot(engine):
+def snapshot(engine, *, without_correspondence=False):
     with engine.connect() as db:
-        return {table: db.exec_driver_sql(f"SELECT to_jsonb(t)::text FROM {table} t ORDER BY 1").scalars().all()
-                for table in TABLES}
+        result = {}
+        for table in TABLES:
+            row = "to_jsonb(t)"
+            if without_correspondence and table == "arm2_approval_requests":
+                row += " - 'letter_reference' - 'response_references'"
+            result[table] = db.exec_driver_sql(f"SELECT ({row})::text FROM {table} t ORDER BY 1").scalars().all()
+        return result
 
 
 def guards(engine):
@@ -64,6 +79,71 @@ def guards(engine):
             FROM pg_trigger WHERE NOT tgisinternal AND tgrelid::regclass::text LIKE 'arm2_%'
             ORDER BY 1, 2
         """)).all()
+
+
+def seed_legacy_letter(qa, tmp_path):
+    """Populate 0075/0076 with real evidence using the request columns available then."""
+    c, db, user, *_ = qa
+    vehicles = prepare(qa)
+    selection = [
+        {"vehicle_id": row[0], "vehicle_version": ok(c.get("/api/arm2/vehicles/" + row[0]))["version"]}
+        for row in vehicles
+    ]
+    snapshots, originals = selected_snapshots(db, user, selection)
+    numbers = ("K-001", "K-002")
+    request_id = next_id(db, "APPROVAL")
+    namespace = str(uuid4())
+    letter_path = tmp_path / "legacy-letter.pdf"
+    package_path = tmp_path / "legacy-package.zip"
+    render_letter(letter_path, numbers, letter_rows(db, user, snapshots), attachment_count=len(originals))
+    letter = files.prepare_original(
+        letter_path, file_id=next_id(db, "FILE"), namespace=namespace,
+        name="Legacy letter", original_upload_name=letter_path.name,
+    )
+    render_package(package_path, letter_path, letter["stored_name"], snapshots, originals)
+    package = files.prepare_original(
+        package_path, file_id=next_id(db, "FILE"), namespace=namespace,
+        name="Legacy package", original_upload_name=package_path.name, generated_bundle=True,
+    )
+    for original in (letter, package):
+        files.ensure_original(original)
+
+    requests = Table("arm2_approval_requests", MetaData(), autoload_with=db.connection(), resolve_fks=False)
+    assert {"letter_reference", "response_references"}.isdisjoint(requests.c.keys())
+    db.execute(requests.insert().values(
+        id=request_id, name="Legacy approval", contract_number_1=numbers[0], contract_number_2=numbers[1],
+        vehicles_snapshot=snapshots, letter_file_id=letter["id"], package_file_id=package["id"],
+        response_file_ids=[], created_at=datetime.now(UTC), author_id=user.id, version=1,
+    ))
+    publish_files(db, request_id, (letter, package))
+    for vehicle in snapshots:
+        db.add(ApprovalDecision(
+            id=next_id(db, "APPROVAL-ITEM"), request_id=request_id, vehicle_id=vehicle["vehicle_id"],
+            plate_number=vehicle["plate_number"], volume_m3=vehicle["volume_m3"], state="PENDING", version=1,
+        ))
+    db.commit()
+    return request_id, ((letter["id"], letter_path), (package["id"], package_path))
+
+
+def seed_legacy_deletion_of_marked_type(db, user, type_id):
+    """Populate the executed audit and HIST on 0075, where current DEL cannot run preflight."""
+    record = db.get(VehicleType, type_id)
+    mark_row = db.get(DeletionMark, ("TYPE", type_id))
+    entry = public_object("TYPE", record, mark_row)
+    batch_id = str(uuid4())
+    db.add(DeletionBatch(
+        id=batch_id, actor_id=user.id, snapshot={"objects": {type_id: entry}, "dependencies": []},
+        executed_at=datetime.now(UTC), execution_tx=db.scalar(text("SELECT txid_current()::text")),
+        artifacts={},
+    ))
+    append_history_event(
+        db, object_type="TYPE", object_id=type_id, operation="DELETED",
+        actor_kind="HUMAN", actor_id=str(user.id), source="arm2-api-deletion", correlation_id=batch_id,
+        version_before=record.version, changes={"version": {"before": record.version, "after": None}},
+    )
+    db.delete(mark_row)
+    db.delete(record)
+    db.commit()
 
 
 @pytest.mark.parametrize("isolated_arm2_database_url", ["0075"], indirect=True)
@@ -85,8 +165,8 @@ def test_empty_upgrade_downgrade_restores_catalog_and_original_guards(isolated_a
 
 
 @pytest.mark.parametrize("isolated_arm2_database_url", ["0075"], indirect=True)
-def test_five_fk_delta_and_populated_roundtrip(qa, monkeypatch):
-    c, db, _, parents, _, disk = qa
+def test_five_fk_delta_and_populated_roundtrip(qa, monkeypatch, tmp_path):
+    c, db, user, parents, _, disk = qa
     database = db.get_bind()
     monkeypatch.setenv("ARM2_TABLE_SIGNING_KEY", "isolated-reference-semantics-key")
     settings.cache_clear()
@@ -103,16 +183,13 @@ def test_five_fk_delta_and_populated_roundtrip(qa, monkeypatch):
                                  documents={"v:5:sts": {"kind_id": sts_kind, "accept": True}})
     result, _ = apply_questionnaire(c, draft)
     assert result["event_ids"]
-    _, response = letter(c, prepare(qa))
-    assert ok(response, 201)["request_id"]
+    seed_legacy_letter(qa, tmp_path)
     type_id = ok(c.post("/api/arm2/types", json={
         "name": "Для проверки журнала удаления", "plate_category": "Автомобильный",
         "requires_sts": True, "requires_calibration": False, "requires_wialon": False,
     }), 201)["id"]
     mark(c, "TYPE", type_id)
-    checked = preview(c, ("TYPE", type_id))
-    assert checked["can_execute"]
-    ok(execute(c, checked["id"]))
+    seed_legacy_deletion_of_marked_type(db, user, type_id)
     db.rollback()
     before = snapshot(database)
     assert not [table for table in TABLES if not before[table]]
@@ -152,7 +229,7 @@ def test_inconsistent_manifest_stops_migration_before_fk_changes(qa):
     assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0075"
 
 
-def test_new_history_refuses_downgrade_without_destroying_receipt(qa):
+def test_new_history_refuses_downgrade_without_destroying_receipt(qa, migration_head):
     c, db, _, _, _, _ = qa
     draft = upload(c, "Госномер\nА810ВС86")
     import_row(c, draft)
@@ -161,7 +238,7 @@ def test_new_history_refuses_downgrade_without_destroying_receipt(qa):
     with pytest.raises(RuntimeError, match="new or retired historical evidence"):
         command.downgrade(config(), "0075")
     assert snapshot(database) == before
-    assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0076"
+    assert db.scalar(text("SELECT version_num FROM alembic_version")) == migration_head
 
 
 @pytest.mark.parametrize("isolated_arm2_database_url", ["0075"], indirect=True)
@@ -172,9 +249,9 @@ def test_common_history_and_executed_deletion_protect_downgrade(qa, scenario):
     earlier_events = snapshot(database)["arm2_history_events"]
     if scenario == "executed-ledger-only":
         mark(c, "DOC-KIND", kind)
-        batch = preview(c, ("DOC-KIND", kind))
         earlier_events = snapshot(database)["arm2_history_events"]
-    command.upgrade(config(), "0076")
+    # Current preflight maps approval columns introduced in 0077.
+    command.upgrade(config(), "head")
     if scenario in ("history-only", "TYPE"):
         type_id = ok(c.post("/api/arm2/types", json={
             "name": "Проверка защиты общего журнала", "plate_category": "Автомобильный",
@@ -192,11 +269,17 @@ def test_common_history_and_executed_deletion_protect_downgrade(qa, scenario):
         assert c.get(f"/api/arm2/{card}/{subject[1]}").status_code == 404
         assert ok(c.get(f"/api/arm2/history/{subject[0]}/{subject[1]}"))[0]["operation"] == "DELETED"
     if scenario == "executed-ledger-only":
+        batch = preview(c, subject)
+        assert batch["can_execute"]
+        assert db.get(DeletionBatch, batch["id"]).executed_at is None
+        db.rollback()
         # Isolate the fingerprint of the executed ledger from the accompanying HIST writes.
         with database.begin() as conn:
             conn.execute(text("UPDATE arm2_deletion_batches SET executed_at=now() WHERE id=:id"), {"id": batch["id"]})
         assert db.get(DeletionBatch, batch["id"], populate_existing=True).executed_at is not None
     db.rollback()
+    # Exercise the historical downgrade itself after the real application operations.
+    command.downgrade(config(), "0076")
     before, fks, triggers = snapshot(database), inventory(database), guards(database)
     if scenario == "executed-ledger-only":
         assert before["arm2_history_events"] == earlier_events
@@ -213,7 +296,7 @@ def test_common_history_and_executed_deletion_protect_downgrade(qa, scenario):
 
 
 @pytest.mark.parametrize("comment", ["NULL", "'{}'", "'invalid json'"])
-def test_invalid_baseline_refuses_downgrade_before_ddl(qa, comment):
+def test_invalid_baseline_refuses_downgrade_before_ddl(qa, comment, migration_head):
     _, db, *_ = qa
     database = db.get_bind()
     before, fks, triggers = snapshot(database), inventory(database), guards(database)
@@ -222,4 +305,43 @@ def test_invalid_baseline_refuses_downgrade_before_ddl(qa, comment):
     with pytest.raises(RuntimeError, match="missing or invalid historical baseline"):
         command.downgrade(config(), "0075")
     assert snapshot(database) == before and inventory(database) == fks and guards(database) == triggers
-    assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0076"
+    assert db.scalar(text("SELECT version_num FROM alembic_version")) == migration_head
+
+
+@pytest.mark.parametrize("isolated_arm2_database_url", ["0076"], indirect=True)
+def test_0077_preserves_existing_approval_evidence_and_guards_registered_reference(qa, tmp_path):
+    c, db, *_ = qa
+    database = db.get_bind()
+    request_id, originals = seed_legacy_letter(qa, tmp_path)
+    before, fks, triggers = snapshot(database), inventory(database), guards(database)
+
+    command.upgrade(config(), "0077")
+    assert snapshot(database, without_correspondence=True) == before
+    assert db.execute(text(
+        "SELECT letter_reference, response_references FROM arm2_approval_requests WHERE id=:id"
+    ), {"id": request_id}).one() == ({}, {})
+    assert inventory(database) == fks and guards(database) == triggers
+    assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0077"
+    db.rollback()
+
+    url = f"/api/arm2/approvals/{request_id}"
+    row = ok(c.get(url))
+    assert row["id"] == request_id
+    assert row["letter_reference"] == row["response_references"] == {}
+    for file_id, path in originals:
+        response = c.get(f"{url}/files/{file_id}/download")
+        assert response.status_code == 200 and response.content == path.read_bytes()
+
+    reference = {"number": "K-77", "date": "2026-12-01"}
+    ok(c.patch(url + "/correspondence", json={
+        "expected_version": row["version"], "command_id": str(uuid4()), "reference": reference,
+    }))
+    updated = ok(c.get(url))
+    assert updated["letter_reference"] == reference
+    assert updated["decisions"] == row["decisions"]
+    registered = snapshot(database)
+    with pytest.raises(RuntimeError, match="Reverting would discard registered references"):
+        command.downgrade(config(), "0076")
+    assert snapshot(database) == registered
+    assert inventory(database) == fks and guards(database) == triggers
+    assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0077"

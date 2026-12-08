@@ -49,7 +49,7 @@ def test_upgrade_downgrade_roundtrip_preserves_legacy_objects_history_and_ids(is
     settings.cache_clear()
     engine = create_engine(isolated_arm2_database_url, poolclass=NullPool)
     try:
-        assert ScriptDirectory.from_config(configuration()).get_heads() == ["0076"]
+        assert ScriptDirectory.from_config(configuration()).get_current_head() is not None
         # This test exercises the historical B3 migration boundary. New TYPE
         # categories and their guarded downgrade have their own B4 tests.
         command.downgrade(configuration(), "0064")

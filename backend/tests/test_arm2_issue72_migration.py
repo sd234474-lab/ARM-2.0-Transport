@@ -13,14 +13,14 @@ def config():
     return Config(str(Path(__file__).resolve().parents[1] / 'alembic.ini'))
 
 
-def test_0070_one_head_clean_schema_and_no_inferred_type(isolated_arm2_database_url, monkeypatch):
+def test_0070_one_head_clean_schema_and_no_inferred_type(isolated_arm2_database_url, monkeypatch, migration_head):
     monkeypatch.setenv('DATABASE_URL', isolated_arm2_database_url)
     settings.cache_clear()
     scripts = ScriptDirectory.from_config(config())
-    assert scripts.get_heads() == ['0076']
     assert scripts.get_revision('0070').down_revision == '0069'
     sql = create_engine(isolated_arm2_database_url)
     with sql.connect() as db:
+        assert db.scalar(text('SELECT version_num FROM alembic_version')) == migration_head
         columns = {c['name']: c for c in inspect(db).get_columns('arm2_counterparties')}
         assert not columns['type']['nullable'] and 'status' not in columns and 'is_entrepreneur' not in columns
         assert 'status' not in {c['name'] for c in inspect(db).get_columns('arm2_organizations')}

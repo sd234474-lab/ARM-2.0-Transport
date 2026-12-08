@@ -66,11 +66,11 @@ def assert_id_parity(conn, expression, prefix, validate, *, object_type=None):
 
 
 @pytest.mark.parametrize(("kind", "table", "constraint"), ID_CHECKS)
-def test_canonical_id_matches_migrated_postgresql_checks(database_url, kind, table, constraint):
+def test_canonical_id_matches_migrated_postgresql_checks(database_url, kind, table, constraint, migration_head):
     engine = create_engine(database_url)
     try:
         with engine.connect() as conn:
-            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0076"
+            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == migration_head
             assert_id_parity(conn, id_catalog_check(conn, table, constraint), kind,
                              lambda value: reference_id(kind, value, "test"))
             if kind not in {"FILE", "DOCUMENT-REV"}:

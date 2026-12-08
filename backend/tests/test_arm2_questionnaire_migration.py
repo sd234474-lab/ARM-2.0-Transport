@@ -31,7 +31,8 @@ def test_0069_upgrade_preserves_0068_rows_ids_versions_history_and_sequence(isol
     monkeypatch.setenv('DATABASE_URL', isolated_arm2_database_url)
     settings.cache_clear()
     scripts = ScriptDirectory.from_config(config())
-    assert scripts.get_heads() == ['0076'] and scripts.get_revision('0069').down_revision == '0068'
+    assert scripts.get_current_head() is not None
+    assert scripts.get_revision('0069').down_revision == '0068'
     command.downgrade(config(), '0068')
     engine = create_engine(isolated_arm2_database_url)
     with engine.begin() as db:
