@@ -6,7 +6,33 @@ import type { LucideIcon } from 'lucide-react';
 import { api } from './api';
 import { defaultSidebarOrder, moveSidebarItem, normalizeSidebarOrder, sortSidebarLinks } from './sidebarOrder';
 
-export type SidebarLink = {to: string; label: string; Icon: LucideIcon; badge?: ReactNode; href?: string; active?: boolean; group?: 'management'};
+type Destination = {to: string; label: string; Icon: LucideIcon};
+export type SidebarLink = Destination & {badge?: ReactNode; href?: string; active?: boolean; group?: 'management'; sublinks?: Destination[]};
+
+function SidebarBranch({link, onNavigate}: {link: SidebarLink; onNavigate?: () => void}) {
+  const {to, label, Icon, sublinks = []} = link;
+  const {pathname} = useLocation();
+  const id = useId();
+  const [disclosure, setDisclosure] = useState<{path: string; open: boolean}>();
+  const branchActive = pathname === to || pathname.startsWith(to + '/');
+  const childActive = sublinks.some(child => pathname === child.to || pathname.startsWith(child.to + '/'));
+  const open = disclosure?.path === pathname ? disclosure.open : childActive;
+  return <div className="sidebar-branch">
+    <div className="sidebar-branch-heading">
+      <Link to={to} onClick={onNavigate} title={label} aria-label={label}
+        aria-current={branchActive && !childActive ? 'location' : undefined} className={branchActive ? 'active' : undefined}>
+        <Icon size={19}/><span className="nav-item-label">{label}</span>
+      </Link>
+      <button type="button" className="sidebar-branch-toggle" aria-label={`Подменю «${label}»`}
+        title={open ? 'Свернуть подменю' : 'Развернуть подменю'} aria-expanded={open} aria-controls={id}
+        onClick={() => setDisclosure({path: pathname, open: !open})}><ChevronDown size={16} aria-hidden="true"/></button>
+    </div>
+    <div className="sidebar-branch-links" id={id} hidden={!open}>
+      {sublinks.map(({to, label, Icon}) => <NavLink key={to} to={to} onClick={onNavigate}
+        title={label} aria-label={label}><Icon size={17}/><span className="nav-item-label">{label}</span></NavLink>)}
+    </div>
+  </div>;
+}
 
 export default function SidebarNavigation({links, order, collapsed, toggle, onSaved, saveEndpoint = '/auth/sidebar-order', resetOrder = defaultSidebarOrder, onNavigate}: {
   links: SidebarLink[]; order: string[]; collapsed: boolean; toggle: () => void;
@@ -64,7 +90,10 @@ export default function SidebarNavigation({links, order, collapsed, toggle, onSa
   }
 
   function renderLinks(shown: SidebarLink[]) {
-    return shown.map(({to, label, Icon, badge, href, active}, index) => editing ? <div key={to}
+    return shown.map((link, index) => {
+      const {to, label, Icon, badge, href, active, sublinks} = link;
+      if (!editing && sublinks?.length) return <SidebarBranch key={to} link={link} onNavigate={onNavigate}/>;
+      return editing ? <div key={to}
         className={'sidebar-sort-item' + (dragging===to?' dragging':'') + (drop?.target===to?' drop-'+drop.side:'')}
         draggable={!saving} onDragStart={event => {
           if (saving) {event.preventDefault(); return;}
@@ -92,7 +121,8 @@ export default function SidebarNavigation({links, order, collapsed, toggle, onSa
       </div> : href ? <Link key={to} to={href} onClick={onNavigate} title={label} aria-label={label} aria-current={active ? 'page' : undefined} className={[active ? 'active' : '',to==='/messages'?'operator-chats-link':''].filter(Boolean).join(' ') || undefined}><Icon size={19}/><span className="nav-item-label">{label}</span>{badge}</Link> : <NavLink key={to} to={to} onClick={onNavigate} title={label} aria-label={label}
         className={to==='/messages'?'operator-chats-link':to==='/news'?'news-notifications-link':undefined} end={to==='/'}>
         <Icon size={19}/><span className="nav-item-label">{label}</span>{badge}
-      </NavLink>);
+      </NavLink>;
+    });
   }
 
   return <>

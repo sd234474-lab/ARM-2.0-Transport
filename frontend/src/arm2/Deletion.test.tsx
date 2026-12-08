@@ -84,6 +84,11 @@ it('displays the blocking card and requires confirmation before deleting a check
   expect(button('Подтвердить удаление')).toBeUndefined();
   mode = 'ready';
   await click(button('Проверить набор'));
+  const choice = host.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+  await click(choice);
+  await click(choice);
+  expect(button('Подтвердить удаление')).toBeUndefined();
+  await click(button('Перепроверить набор'));
   await click(button('Подтвердить удаление'));
   expect(vi.mocked(api).mock.calls.some(([path]) => path.endsWith('/execute'))).toBe(false);
   confirm.mockReturnValue(true);
@@ -115,36 +120,93 @@ it('uses the batch-level retry capability and refreshes it after a permissions d
   expect(button('Повторить сверку файлов')).toBeUndefined();
 });
 
-it('groups open work, retained history and owned records and explicitly adds an editable blocker', async () => {
+it('keeps the dependency tree while choosing several blockers and checks the final set once', async () => {
   const vehicle = {object_type: 'VEH', object_id: 'VEH-000456', version: 3, name: 'Самосвал',
     path: '/arm2/veh/VEH-000456', mark: null};
+  const another = {...vehicle, object_id: 'VEH-000457', name: 'Погрузчик', path: '/arm2/veh/VEH-000457'};
+  const document = {object_type: 'DOCUMENT', object_id: 'DOCUMENT-000098', name: 'Тарировка', version: 1,
+    path: '/arm2/veh/VEH-000456/documents/DOCUMENT-000098', mark: 'document-mark'};
   const row = {target_id: marked.object_id, blocking: true};
   const draftPath = '/arm2/veh/bulk?session=operator-draft';
   vi.mocked(api).mockImplementation(async (path, method) => {
-    if (path.endsWith('?offset=0')) return {items: path.includes('/marks') ? [marked] : [], has_more: false};
-    if (path.endsWith('/preview')) return {id: 'checked', objects: {[marked.object_id]: marked}, can_execute: false,
+    if (path.endsWith('?offset=0')) return {items: path.includes('/marks') ? [marked, document] : [], has_more: false};
+    if (path.endsWith('/preview')) return {id: 'checked',
+      objects: {[marked.object_id]: marked, [document.object_id]: document}, can_execute: false,
       dependencies: [
         {...row, purpose: 'OPEN_OPERATION', name: 'Черновик Техника.xlsx', field: 'payload',
           at: '2026-11-24T04:00:00Z', path: draftPath, reason: 'Завершите операцию'},
         {...row, purpose: 'ACTIVE_DOMAIN', name: vehicle.name, selectable: vehicle, reason: 'Исправьте связь'},
+        {...row, target_id: document.object_id, purpose: 'ACTIVE_DOMAIN', name: vehicle.name,
+          selectable: vehicle, reason: 'Исправьте связь'},
+        {...row, purpose: 'ACTIVE_DOMAIN', name: another.name, selectable: another, reason: 'Исправьте связь'},
         {...row, purpose: 'HISTORY', name: 'Квитанция', blocking: false, reason: 'Сохранится в истории'},
         {...row, purpose: 'OWNED', name: 'Файл редакции', blocking: false, reason: 'Обрабатывается с владельцем'},
       ]};
     if (path.endsWith('/marks/VEH/VEH-000456') && method === 'PUT') return {...vehicle, mark: 'new-mark'};
+    if (path.endsWith('/marks/VEH/VEH-000457') && method === 'PUT') return {...another, mark: 'another-mark'};
     throw Error(path);
   });
   await render(<Deletion/>, ['arm2_delete_mark', 'arm2_delete_execute']);
-  await click(host.querySelector<HTMLInputElement>('input[type=checkbox]')!);
+  await click(button('Выбрать все помеченные'));
+  expect(button('Проверить набор').textContent).toContain('2');
   await click(button('Проверить набор'));
   expect(host.querySelector(`a[href="${draftPath}"]`)?.getAttribute('target')).toBe('_blank');
   expect(host.textContent).not.toContain('payload');
-  expect(host.querySelector('[aria-label="История сохраняется"]')?.textContent).toContain('Квитанция');
+  const history = host.querySelector('[aria-label="История сохраняется"]')!;
+  expect(history.textContent).toContain('Квитанция');
+  expect(history.closest('details')?.open).toBe(false);
   expect(host.querySelector('[aria-label="Обрабатываются в составе набора"]')?.textContent).toContain('Файл редакции');
-  await click(button('Пометить и добавить в набор'));
+  expect(host.querySelector('[aria-label="Включить в набор Самосвал · VEH-000456"]')?.closest('tr')?.className)
+    .toBe('arm2-deletion-children');
+  const first = '[aria-label="Включить в набор Самосвал · VEH-000456"]';
+  const second = '[aria-label="Включить в набор Погрузчик · VEH-000457"]';
+  expect(host.querySelectorAll(first)).toHaveLength(1);
+  expect(host.textContent).toContain('Также мешает: Тарировка');
+  await click(host.querySelector<HTMLInputElement>(first)!);
+  await click(host.querySelector<HTMLInputElement>(first)!);
+  await click(host.querySelector<HTMLInputElement>(first)!);
+  await click(host.querySelector<HTMLInputElement>(second)!);
   expect(vi.mocked(api)).toHaveBeenCalledWith(base + '/marks/VEH/VEH-000456', 'PUT',
     {expected_version: 3, expected_mark: null, marked: true});
-  expect(button('Проверить набор').textContent).toContain('2');
+  expect(vi.mocked(api).mock.calls.filter(([path, method]) => path.endsWith('/marks/VEH/VEH-000456') && method === 'PUT'))
+    .toHaveLength(1);
+  expect(host.querySelector(`a[href="${draftPath}"]`)).not.toBeNull();
+  expect(button('Перепроверить набор').textContent).toContain('4');
   expect(button('Подтвердить удаление')).toBeUndefined();
+  expect(vi.mocked(api).mock.calls.filter(([path]) => path.endsWith('/preview'))).toHaveLength(1);
+  await click(button('Перепроверить набор'));
+  expect(vi.mocked(api)).toHaveBeenLastCalledWith(base + '/preview', 'POST', {objects: [
+    {object_type: 'TYPE', object_id: marked.object_id}, {object_type: 'DOCUMENT', object_id: document.object_id},
+    {object_type: 'VEH', object_id: vehicle.object_id}, {object_type: 'VEH', object_id: another.object_id},
+  ]});
+});
+
+it('selects a page of marked records within the server limit and keeps choices from earlier pages', async () => {
+  const page = (offset: number) => Array.from({length: 100}, (_, index) => {
+    const id = 'TYPE-' + String(offset + index + 1).padStart(6, '0');
+    return {...marked, object_id: id, name: id, path: '/arm2/type/' + id};
+  });
+  vi.mocked(api).mockImplementation(async path => {
+    if (path === base + '/marks?offset=0') return {items: page(100), has_more: true};
+    if (path === base + '/marks?offset=100') return {items: page(200), has_more: false};
+    if (path.startsWith(base + '/batches?')) return {items: [], has_more: false};
+    if (path.endsWith('/preview')) return {id: 'checked', objects: {}, dependencies: [], can_execute: false};
+    throw new Error(path);
+  });
+  await render(<Deletion/>, ['arm2_delete_mark']);
+  const initial = '[aria-label="Выбрать TYPE-000101"]';
+  await click(host.querySelector<HTMLInputElement>(initial)!);
+  await click(button('Следующая страница'));
+  await click(button('Выбрать все на странице'));
+  expect(host.querySelector<HTMLInputElement>(initial)?.checked).toBe(true);
+  expect(host.querySelectorAll('input[type=checkbox]:checked')).toHaveLength(100);
+  expect(button('Выбрать все на странице').disabled).toBe(true);
+  await click(button('Проверить набор'));
+  const request = vi.mocked(api).mock.calls.find(([path]) => path.endsWith('/preview'))?.[2] as
+    {objects: {object_id: string}[]};
+  expect(request.objects).toHaveLength(100);
+  expect(request.objects[0].object_id).toBe('TYPE-000101');
+  expect(request.objects.at(-1)?.object_id).toBe('TYPE-000299');
 });
 
 it('shows separate deletion permissions under the ARM2 group and keeps the prerequisite', async () => {

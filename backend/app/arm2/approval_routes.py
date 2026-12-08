@@ -1,20 +1,26 @@
 """Bounded subject commands over the shared ARM2 access, errors and B3 file transport."""
 
-from typing import Literal
+from datetime import date as CalendarDate
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import Field, StrictFloat, StrictInt
+from pydantic import Field, StrictFloat, StrictInt, StringConstraints, field_validator
+from pydantic_core import PydanticCustomError
 from sqlalchemy import select
 
 from app.arm2 import approval_store as store
 from app.arm2 import document_file_storage as files
+from app.arm2.approval_letter import DEFAULT_BODY, DEFAULT_SUBJECT, dispatch_package, outgoing_file_name
 from app.arm2.approval_models import ApprovalRequest
 from app.arm2.document_file_models import DocumentFile
 from app.arm2.document_file_routes import protected_response, translated
+from app.arm2.document_kind_models import DocumentKind
+from app.arm2.document_models import Document
 from app.arm2.file_read_guard import protected_read
 from app.arm2.http_limits import bounded_route
 from app.arm2.object_save import ObjectAuthorizationError, ObjectNotFoundError
+from app.arm2.read_routes import Limit, Offset, VehicleSearch, _page
 from app.arm2.schemas import RawReference
 from app.arm2.vehicle_models import Vehicle
 from app.auth import CurrentUser, Db, check_permission
@@ -40,11 +46,40 @@ class Selection(StrictModel):
     vehicle_version: StrictInt = Field(gt=0)
 
 
+_LETTER_PASTE_WHITESPACE = str.maketrans({"\r": "\n", "\t": " ", "\v": "\n", "\f": "\n", "\a": "\n"})
+_LETTER_LINE_LIMITS = {"sender": 32, "recipient": 16, "body": 64, "signature": 12}
+
+
+class LetterLayout(StrictModel):
+    sender: str = Field(default="", max_length=1200)
+    recipient: str = Field(default="", max_length=600)
+    number: str = Field(default="", max_length=100)
+    date: CalendarDate | None = None
+    subject: str = Field(default=DEFAULT_SUBJECT, min_length=1, max_length=200)
+    body: str = Field(default=DEFAULT_BODY, max_length=4000)
+    signature: str = Field(default="", max_length=400)
+
+    @field_validator("sender", "recipient", "number", "subject", "body", "signature", mode="before")
+    @classmethod
+    def plain_text(cls, value, info):
+        if not isinstance(value, str):
+            return value
+        value = value.replace("\r\n", "\n").translate(_LETTER_PASTE_WHITESPACE)
+        if any(ord(char) < 32 and char != "\n" for char in value):
+            raise PydanticCustomError("letter_text_control", "В тексте остались непечатаемые символы")
+        value = value.strip()
+        limit = _LETTER_LINE_LIMITS.get(info.field_name, 1)
+        if value.count("\n") >= limit:
+            raise PydanticCustomError("letter_text_lines", "Допускается не более {max_lines} строк", {"max_lines": limit})
+        return value
+
+
 class Letter(StrictModel):
     command_id: UUID
     contract_number_1: str = Field(min_length=1, max_length=160)
     contract_number_2: str = Field(min_length=1, max_length=160)
     vehicles: list[Selection] = Field(min_length=1, max_length=100)
+    layout: LetterLayout | None = None
 
 
 class Decision(StrictModel):
@@ -53,11 +88,25 @@ class Decision(StrictModel):
     state: Literal["APPROVED", "REJECTED"]
 
 
+class CorrespondenceReference(StrictModel):
+    number: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100,
+                                             pattern=r"^[^\x00-\x1f]+$")]
+    date: CalendarDate
+
+
 class Response(StrictModel):
     command_id: UUID
     expected_version: StrictInt = Field(gt=0)
     stage_id: UUID
     decisions: list[Decision] = Field(min_length=1, max_length=100)
+    reference: CorrespondenceReference | None = None
+
+
+class RegisterCorrespondence(StrictModel):
+    command_id: UUID
+    expected_version: StrictInt = Field(gt=0)
+    reference: CorrespondenceReference
+    response_file_id: RawReference | None = None
 
 
 @router.get("/veh/{vehicle_id}/calibration")
@@ -94,6 +143,43 @@ def candidates(db: Db, user: CurrentUser, offset: int = 0):
     return translated(db, operation)
 
 
+@router.get("/approvals/candidates/search")
+def search_candidates(
+    db: Db, user: CurrentUser, search: VehicleSearch, limit: Limit = PAGE_SIZE, offset: Offset = 0,
+):
+    def operation():
+        check_permission(user, Permission.ARM2_DOCUMENT_VIEW)
+        stmt = search.statement.where(*search.selected.values())
+        page = _page(db, stmt, Vehicle, search.order, search.direction, limit, offset)
+        items = []
+        for vehicle in page["items"]:
+            try:
+                ready = store.readiness(db, user, vehicle["id"])
+            except (ObjectAuthorizationError, ObjectNotFoundError):
+                continue
+            if ready["document_id"]:
+                reference = {"id": ready["document_id"], "label": "Тарировка"}
+            else:
+                # Other document cards can be opened from the list, but do not qualify the vehicle.
+                document = db.execute(
+                    select(Document.id, DocumentKind.name.label("label"))
+                    .join(DocumentKind, DocumentKind.id == Document.kind_ref)
+                    .where(
+                        Document.parent_type == "VEH",
+                        Document.parent_id == vehicle["id"],
+                        Document.archive_state == "Неархивный",
+                        Document.current_revision_id.is_not(None),
+                    )
+                    .order_by((DocumentKind.name == "Тарировка").desc(), Document.id)
+                    .limit(1)
+                ).mappings().first()
+                reference = dict(document) if document else None
+            items.append({**ready, "type_name": vehicle["type_name"], "document": reference})
+        return {**page, "items": items}
+
+    return translated(db, operation)
+
+
 @router.get("/approvals")
 def requests(db: Db, user: CurrentUser, offset: int = 0):
     def operation():
@@ -122,7 +208,7 @@ def letter(body: Letter, request: Request, db: Db, user: CurrentUser):
     return translated(
         db,
         lambda: store.issue_letter(
-            db, user, request.state.login_session.token_hash, body.model_dump(mode="json")
+            db, user, request.state.login_session.token_hash, body.model_dump(mode="json", exclude_none=True)
         ),
     )
 
@@ -130,6 +216,11 @@ def letter(body: Letter, request: Request, db: Db, user: CurrentUser):
 @router.get("/approvals/{request_id}")
 def detail(request_id: str, db: Db, user: CurrentUser):
     return translated(db, lambda: store.describe(db, user, request_id))
+
+
+@router.patch("/approvals/{request_id}/correspondence")
+def correspondence(request_id: str, body: RegisterCorrespondence, db: Db, user: CurrentUser):
+    return translated(db, lambda: store.register_correspondence(db, user, request_id, body.model_dump(mode="json")))
 
 
 @router.put("/approvals/{request_id}/response-stages/{stage_id}", dependencies=[Depends(protected_read, scope="request")])
@@ -148,7 +239,7 @@ def response(request_id: str, body: Response, request: Request, db: Db, user: Cu
     return translated(
         db,
         lambda: store.apply_response(
-            db, user, request.state.login_session.token_hash, request_id, body.model_dump(mode="json")
+            db, user, request.state.login_session.token_hash, request_id, body.model_dump(mode="json", exclude_none=True)
         ),
     )
 
@@ -185,7 +276,8 @@ def staged_file(
 @router.get("/approvals/{request_id}/files/{file_id}/{action}",
             dependencies=[Depends(protected_read, scope="request")])
 def original(
-    request_id: str, file_id: str, action: Literal["preview", "download"], db: Db, user: CurrentUser
+    request_id: str, file_id: str, action: Literal["preview", "download"], db: Db, user: CurrentUser,
+    for_dispatch: bool = False,
 ):
     def operation():
         row = store.access(db, user, request_id)
@@ -194,8 +286,17 @@ def original(
         file = db.get(DocumentFile, file_id)
         if file is None or file.process_id != request_id:
             raise ObjectNotFoundError("Файл не найден")
+        name = store.correspondence_download_name(row, file) or file.stored_name
+        if for_dispatch and action == "download" and file.id == row.package_file_id:
+            letter_name = outgoing_file_name(row.letter_reference, "pdf")
+            if letter_name:
+                letter = db.get(DocumentFile, row.letter_file_id)
+                if letter is None or letter.process_id != row.id:
+                    raise ObjectNotFoundError("Письмо не принадлежит заявке")
+                path = dispatch_package(files.download(file), letter.stored_name, letter_name)
+                return protected_response(path, name, file.media_type, False, temporary=True)
         return protected_response(
-            files.download(file), file.stored_name, file.media_type, action == "preview", temporary=True
+            files.download(file), name, file.media_type, action == "preview", temporary=True
         )
 
     return translated(db, operation)

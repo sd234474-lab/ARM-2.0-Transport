@@ -14,7 +14,7 @@ from openpyxl import Workbook
 from sqlalchemy.orm import Session
 
 from app.arm2.bulk_parse import MANIFEST
-from app.arm2.read_routes import search_vehicles
+from app.arm2.read_routes import search_vehicles, vehicle_search_query
 from app.config import settings
 from app.models import User
 from app.permissions import Permission, has_permission
@@ -104,8 +104,9 @@ def export_vehicles(db, user, filters):
         user = permissions(snapshot, user)
         columns = visible_columns(user)
         scope = namespace(snapshot)
+        search = vehicle_search_query(snapshot, user, **filters)
         for offset in range(0, 10_001, 100):
-            page = search_vehicles(snapshot, user, limit=100, offset=offset, **filters)
+            page = search_vehicles(snapshot, search, limit=100, offset=offset)
             if page["matched"] > 10_000:
                 raise HTTPException(413, "Выгрузка ограничена 10000 VEH; уточните фильтры")
             for item in page["items"]:

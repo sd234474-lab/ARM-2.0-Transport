@@ -4,6 +4,7 @@ import {api, ApiError} from '../api';
 import type {FileBundle} from './api';
 import {ErrorMessage, useAlive, useLoad} from './shared';
 import {useDraftCache, useDraftGuard} from './useDraftGuard';
+import {approvalDecisionLabel} from './model';
 
 export interface CalibrationState {
   vehicle_id: string; name: string; plate_number: string; volume_m3: number | null;
@@ -12,7 +13,6 @@ export interface CalibrationState {
   letter_eligible: boolean; reasons: string[]; customer: {state: string | null; request_id: string | null};
   work_readiness_notice: string;
 }
-const stateName = (state: string | null) => state === 'APPROVED' ? 'Согласовано' : state === 'REJECTED' ? 'Отклонено' : state === 'PENDING' ? 'Ожидает ответа' : 'Нет решения';
 
 export function CalibrationSummary({vehicleId, vehicleVersion}: {vehicleId: string; vehicleVersion?: number}) {
   const result = useLoad(signal => api<CalibrationState>(`/arm2/veh/${vehicleId}/calibration`, 'GET', undefined, signal), [vehicleId, vehicleVersion]);
@@ -26,7 +26,7 @@ export function CalibrationSummary({vehicleId, vehicleVersion}: {vehicleId: stri
     {result.loading && <small role="status">Загружаем тарировку…</small>}
     {data && <>
       <div className="arm2-vehicle-calibration-line"><span>К письму: {data.letter_eligible ? 'Допущена' : 'Не допущена'}</span>
-        <span>Заказчик: {stateName(data.customer.state)}</span>
+        <span>Заказчик: {approvalDecisionLabel(data.customer.state)}</span>
         {data.customer.request_id && <Link to={`/arm2/approvals/${data.customer.request_id}`}>Открыть согласование</Link>}
       </div>
       <details>
