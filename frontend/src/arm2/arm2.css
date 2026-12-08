@@ -241,3 +241,7 @@
 .arm2-deletion-details ul,.arm2-deletion-journal ul { margin-block:5px; padding-inline-start:20px; }
 .arm2-deletion-details section { margin-top:5px; font-size:.88rem; }
 .arm2-deletion-journal { margin-top:14px; }
+
+.arm2-unit-group { margin: 8px 0; border: 1px solid var(--border, #8886); border-radius: 8px; padding: 8px 12px; }
+.arm2-unit-group > summary { cursor: pointer; }
+.arm2-unit-group .arm2-table { margin-bottom: 4px; }

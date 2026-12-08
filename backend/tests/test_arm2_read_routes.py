@@ -24,6 +24,7 @@ def catalog(db):
 
 
 def test_full_search_pagination_and_legacy_contract(admin, catalog, db):
+    history_count = db.scalar(select(func.count()).select_from(HistoryEvent))
     assert isinstance(admin.get('/api/arm2/vehicles?limit=100').json(), list)
     assert len(admin.get('/api/arm2/vehicles?limit=100').json()) == 100
     first = admin.get('/api/arm2/vehicles/search').json()
@@ -37,7 +38,7 @@ def test_full_search_pagination_and_legacy_contract(admin, catalog, db):
         assert [row['id'] for row in response.json()['items']] == ['VEH-000105']
     assert admin.get('/api/arm2/vehicles/search?q=%25').json()['matched'] == 0
     assert admin.get('/api/arm2/vehicles/search?q=missing').json()['items'] == []
-    assert db.scalar(select(func.count()).select_from(HistoryEvent)) == 0
+    assert db.scalar(select(func.count()).select_from(HistoryEvent)) == history_count
 
 
 def test_filters_owner_type_state_and_sort(admin, catalog):

@@ -8,6 +8,7 @@ PATH = "/api/arm2/document-kinds"
 
 
 def test_document_kind_search_all_rows_cyrillic_literals_order_and_history(admin, db):
+    history_count = db.scalar(select(func.count()).select_from(HistoryEvent))
     records = []
     for index in range(105):
         response = admin.post(PATH, json={"name": "Тарировка за сотой Ёж" if index == 104 else f"Вид испытания {105-index:03}",
@@ -31,7 +32,7 @@ def test_document_kind_search_all_rows_cyrillic_literals_order_and_history(admin
     for query in ["q=%00", "limit=0", "limit=101", "offset=-1", "offset=bad", "limit=1.5", "q=" + "x"*201]:
         assert admin.get(PATH + "/search?" + query).status_code == 422
     assert db.scalar(select(func.count()).select_from(DocumentKind)) == 109
-    assert db.scalar(select(func.count()).select_from(HistoryEvent)) == 109  # GET/search never appends events.
+    assert db.scalar(select(func.count()).select_from(HistoryEvent)) == history_count + 109  # GET/search never appends events.
 
 
 def test_document_kind_search_permission_and_static_route(client, users, db):

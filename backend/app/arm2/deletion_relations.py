@@ -52,10 +52,13 @@ from app.arm2.reference_paths import (
     verify_questionnaire_staging,
 )
 from app.arm2.representative_models import CounterpartyRepresentative, OrganizationRepresentative
+from app.arm2.unit_models import Unit, UnitGroup
 from app.arm2.vehicle_models import Vehicle
 from app.arm2.vehicle_type_models import VehicleType
 
 OBJECT_REGISTRY.register_deletion({
+    "UNIT": DeletionType(Unit, 110, collection="/arm2/units"),
+    "UNIT-GRP": DeletionType(UnitGroup, 120, collection="/arm2/units"),
     "TYPE": DeletionType(VehicleType, 160, collection="/arm2/type"),
     "VEH": DeletionType(Vehicle, 110, collection="/arm2/veh", clear_fields=(
         "calibration_m3", "calibration_confirmed_by", "calibration_confirmed_at",
@@ -197,6 +200,8 @@ def fk(source, fields, target, target_fields="id", *, purpose=Purpose.ACTIVE_DOM
 
 
 PHYSICAL = (
+    fk(Unit, "group_id", UnitGroup),
+    fk(UnitGroup, "base_unit_id id", Unit, "id group_id"),
     fk(Vehicle, "type_id", VehicleType),
     fk(Vehicle, "owner_cp_id", Counterparty),
     fk(Vehicle, "owner_org_id", Organization),

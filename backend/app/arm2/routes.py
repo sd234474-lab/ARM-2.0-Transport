@@ -69,6 +69,7 @@ from app.arm2.schemas import (
     VehicleTypeUpdate,
     VehicleUpdate,
 )
+from app.arm2.unit_routes import router as unit_router
 from app.arm2.vehicle_models import Vehicle
 from app.arm2.vehicle_store import create_vehicle, set_operational_owner, update_vehicle
 from app.arm2.vehicle_type_models import VehicleType
@@ -92,6 +93,7 @@ router.include_router(questionnaire_router)
 router.include_router(bulk_router)
 router.include_router(document_router)
 router.include_router(approval_router)
+router.include_router(unit_router)
 Arm2TypeViewer = Annotated[
     User,
     Depends(require_permission(Permission.ARM2_TYPE_VIEW)),
@@ -137,6 +139,8 @@ _EXPECTED_UNIQUE_CONSTRAINTS = {
     "uq_arm2_vehicles_plate_number",
 }
 _HISTORY_VIEW_PERMISSIONS = {
+    "UNIT": Permission.ARM2_UNIT_VIEW,
+    "UNIT-GRP": Permission.ARM2_UNIT_VIEW,
     "APPROVAL": Permission.ARM2_VEH_VIEW,
     "APPROVAL-ITEM": Permission.ARM2_VEH_VIEW,
     "DOCUMENT": Permission.ARM2_DOCUMENT_VIEW,

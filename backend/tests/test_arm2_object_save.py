@@ -68,6 +68,8 @@ def test_shared_save_uses_current_database_permissions_and_real_history_author(
 ):
     engine = create_engine(isolated_arm2_database_url, poolclass=NullPool)
     with Session(engine) as db:
+        history_start = db.scalar(select(func.max(HistoryEvent.event_id))) or 0
+        history_count = db.scalar(select(func.count()).select_from(HistoryEvent))
         viewer = add_user(
             db, "type-viewer", permissions=[str(Permission.ARM2_TYPE_VIEW)]
         )
@@ -234,7 +236,7 @@ def test_shared_save_uses_current_database_permissions_and_real_history_author(
         assert (created.version, admin_created.version, vehicle.version) == (1, 1, 1)
         assert db.scalar(select(func.count()).select_from(VehicleType)) == 2
         events = db.scalars(
-            select(HistoryEvent).order_by(HistoryEvent.event_id)
+            select(HistoryEvent).where(HistoryEvent.event_id > history_start).order_by(HistoryEvent.event_id)
         ).all()
         assert [(event.actor_kind, event.actor_id) for event in events] == [
             ("HUMAN", str(type_editor.id)),
@@ -259,7 +261,7 @@ def test_shared_save_uses_current_database_permissions_and_real_history_author(
                 )
         db.refresh(created)
         assert created.version == 1
-        assert db.scalar(select(func.count()).select_from(HistoryEvent)) == 3
+        assert db.scalar(select(func.count()).select_from(HistoryEvent)) == history_count + 3
 
         type_editor.permissions = [
             str(Permission.ARM2_TYPE_VIEW),
@@ -298,6 +300,7 @@ def test_type_uses_common_save_with_mandatory_atomic_history(isolated_arm2_datab
     engine = create_engine(isolated_arm2_database_url, poolclass=NullPool)
 
     with Session(engine) as db:
+        history_count = db.scalar(select(func.count()).select_from(HistoryEvent))
         principal = add_admin(db)
         vehicle_type = create_vehicle_type(
             db,
@@ -359,7 +362,7 @@ def test_type_uses_common_save_with_mandatory_atomic_history(isolated_arm2_datab
         )
         db.commit()
         assert no_op.version == 2
-        assert db.scalar(select(func.count()).select_from(HistoryEvent)) == 2
+        assert db.scalar(select(func.count()).select_from(HistoryEvent)) == history_count + 2
 
     def fail_history(*args, **kwargs):
         raise RuntimeError("history unavailable")

@@ -4,6 +4,8 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 _NEXT_VALUE = {
+    "UNIT": text("SELECT nextval('arm2_unit_id_seq')"),
+    "UNIT-GRP": text("SELECT nextval('arm2_unit_group_id_seq')"),
     "APPROVAL": text("SELECT nextval('arm2_approval_id_seq')"),
     "APPROVAL-ITEM": text("SELECT nextval('arm2_approval_item_id_seq')"),
     "DOCUMENT-REV": text("SELECT nextval('arm2_document_revision_id_seq')"),

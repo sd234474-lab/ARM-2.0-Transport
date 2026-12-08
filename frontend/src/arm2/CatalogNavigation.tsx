@@ -1,4 +1,4 @@
-import { Building2, FileCheck2, Files, Map, Truck, Users, Wrench } from 'lucide-react';
+import { Building2, FileCheck2, Files, Map, Ruler, Truck, Users, Wrench } from 'lucide-react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import type { Can } from './Workspace';
 
@@ -22,6 +22,7 @@ export function CatalogNavigation({can}: {can: Can}) {
     {label: 'Организации', description: 'Собственные реквизиты', Icon: Building2, to: '/arm2/org', visible: can('arm2_org_view'), active: route === 'org'},
     {label: 'Контрагенты', description: 'Подрядчики, анкеты и документы', Icon: Users, to: '/arm2/cp', visible: cpView, active: cpSection},
     {label: 'Типы документов', description: 'Применимость и имена файлов', Icon: Files, to: '/arm2/document-kinds', visible: can('arm2_doc_kind_view'), active: route === 'document-kinds'},
+    {label: 'Единицы измерения', description: 'Группы и коэффициенты', Icon: Ruler, to: '/arm2/units', visible: can('arm2_unit_view'), active: route === 'units'},
   ];
 
   return <>

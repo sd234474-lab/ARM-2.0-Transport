@@ -394,6 +394,15 @@ OBJECT_REGISTRY.register(ObjectDefinition("APPROVAL-ITEM", "APPROVAL-ITEM", DECI
     {**DECISION_FIELDS, "version": FieldSpec((int,))}, edit_permission=Permission.ARM2_VEH_EDIT))
 
 
+UNIT_FIELDS = {key: FieldSpec((str,)) for key in ("name", "symbol", "group_id", "factor")}
+UNIT_GROUP_FIELDS = {key: FieldSpec((str,)) for key in ("name", "base_unit_id")}
+for unit_kind, fields in (("UNIT", UNIT_FIELDS), ("UNIT-GRP", UNIT_GROUP_FIELDS)):
+    OBJECT_REGISTRY.register(ObjectDefinition(
+        unit_kind, unit_kind, fields, {**fields, "version": FieldSpec((int,))},
+        edit_permission=Permission.ARM2_UNIT_EDIT,
+    ))
+
+
 def initialize_object_adapters() -> ObjectRegistry:
     """Idempotently attach every production adapter to the shared registry."""
     from app.arm2.document_store import register_document_adapter
@@ -418,4 +427,7 @@ def initialize_object_adapters() -> ObjectRegistry:
     from app.arm2.approval_store import register_approval_adapters
 
     register_approval_adapters(OBJECT_REGISTRY)
+    from app.arm2.unit_store import register_unit_adapters
+
+    register_unit_adapters(OBJECT_REGISTRY)
     return OBJECT_REGISTRY
