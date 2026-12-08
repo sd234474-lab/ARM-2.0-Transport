@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from app.arm2 import approval_store as store
 from app.arm2 import document_file_storage as files
-from app.arm2.approval_letter import DEFAULT_BODY, DEFAULT_SUBJECT
+from app.arm2.approval_letter import DEFAULT_BODY, DEFAULT_SUBJECT, dispatch_package, outgoing_file_name
 from app.arm2.approval_models import ApprovalRequest
 from app.arm2.document_file_models import DocumentFile
 from app.arm2.document_file_routes import protected_response, translated
@@ -276,7 +276,8 @@ def staged_file(
 @router.get("/approvals/{request_id}/files/{file_id}/{action}",
             dependencies=[Depends(protected_read, scope="request")])
 def original(
-    request_id: str, file_id: str, action: Literal["preview", "download"], db: Db, user: CurrentUser
+    request_id: str, file_id: str, action: Literal["preview", "download"], db: Db, user: CurrentUser,
+    for_dispatch: bool = False,
 ):
     def operation():
         row = store.access(db, user, request_id)
@@ -285,8 +286,17 @@ def original(
         file = db.get(DocumentFile, file_id)
         if file is None or file.process_id != request_id:
             raise ObjectNotFoundError("Файл не найден")
+        name = store.correspondence_download_name(row, file) or file.stored_name
+        if for_dispatch and action == "download" and file.id == row.package_file_id:
+            letter_name = outgoing_file_name(row.letter_reference, "pdf")
+            if letter_name:
+                letter = db.get(DocumentFile, row.letter_file_id)
+                if letter is None or letter.process_id != row.id:
+                    raise ObjectNotFoundError("Письмо не принадлежит заявке")
+                path = dispatch_package(files.download(file), letter.stored_name, letter_name)
+                return protected_response(path, name, file.media_type, False, temporary=True)
         return protected_response(
-            files.download(file), file.stored_name, file.media_type, action == "preview", temporary=True
+            files.download(file), name, file.media_type, action == "preview", temporary=True
         )
 
     return translated(db, operation)

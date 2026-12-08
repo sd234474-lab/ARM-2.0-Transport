@@ -304,7 +304,16 @@ function ApprovalCard({row, editable, reload}: {row: Approval; editable: boolean
     } catch (error) {if (alive.current) setError(error);}
     finally {inFlight.current = false; if (alive.current) setBusy(false);}
   };
-  const file = (id: string, label: string, preview = true) => <span className="arm2-actions" key={id}>{preview && <button type="button" onClick={() => openFilePreview(`${path}/files/${id}/preview`, row.files.find(file => file.id === id)!.stored_name)}>{label}</button>}<a href={apiUrl(`${path}/files/${id}/download`)} download>{preview ? 'Скачать оригинал' : label}</a></span>;
+  const file = (id: string, label: string, preview = true) => {
+    const original = row.files.find(candidate => candidate.id === id);
+    if (!original) return null;
+    const url = `${path}/files/${id}`;
+    const download = `${url}/download${id === row.package_file_id ? '?for_dispatch=true' : ''}`;
+    return <span className="arm2-actions" key={id}>
+      {preview && <button type="button" onClick={() => openFilePreview(url + '/preview', original.download_name || original.stored_name)}>{label}</button>}
+      <a href={apiUrl(download)} download>{preview ? 'Скачать оригинал' : label}</a>
+    </span>;
+  };
   const editReference = (fileId?: string) => {
     const existing = fileId ? row.response_references?.[fileId] : row.letter_reference;
     change({registration: {fileId, reference: {...emptyReference, ...existing}}});

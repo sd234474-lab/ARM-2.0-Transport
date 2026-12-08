@@ -8,6 +8,7 @@ from datetime import date, timedelta
 from sqlalchemy import select
 
 from app.arm2 import document_file_storage as files
+from app.arm2.approval_letter import outgoing_file_name
 from app.arm2.approval_models import (
     ApprovalAttempt,
     ApprovalDecision,
@@ -362,6 +363,14 @@ def confirm_calibration(db, user, session_hash, vehicle_id, command):
         )
 
 
+def correspondence_download_name(request, file):
+    extension = (
+        "pdf" if file.id == request.letter_file_id
+        else "zip" if file.id == request.package_file_id else None
+    )
+    return outgoing_file_name(request.letter_reference, extension) if extension else None
+
+
 def describe(db, user, request_id):
     from app.arm2.document_file_store import public_file
 
@@ -382,7 +391,10 @@ def describe(db, user, request_id):
     return {
         **{key: getattr(row, key) for key in OBJECT_REGISTRY.require("APPROVAL").history_fields},
         "id": row.id,
-        "files": [public_file(originals[file_id], index) for index, file_id in enumerate(file_ids)],
+        "files": [
+            public_file(original, index, download_name=correspondence_download_name(row, original))
+            for index, original in enumerate(originals[file_id] for file_id in file_ids)
+        ],
         "decisions": [
             {
                 **{key: getattr(d, key) for key in OBJECT_REGISTRY.require("APPROVAL-ITEM").history_fields},
@@ -476,6 +488,7 @@ def issue_letter(db, user, session_hash, command):
     key = payload.pop("command_id")
     numbers = [payload["contract_number_1"].strip(), payload["contract_number_2"].strip()]
     layout = payload.get("layout") or {}
+    letter_reference = {field: layout[field] for field in ("number", "date") if layout.get(field)}
     if any(not number or len(number) > 160 or any(ord(c) < 32 for c in number) for number in numbers):
         raise ValueError("Укажите оба номера контрактов (до 160 символов)")
     session_access(db, user, session_hash)
@@ -488,6 +501,8 @@ def issue_letter(db, user, session_hash, command):
             letter_path, package_path = files.fresh_path(), files.fresh_path()
             plans = []
             try:
+                letter_name = outgoing_file_name(letter_reference, "pdf")
+                package_name = outgoing_file_name(letter_reference, "zip")
                 render_letter(
                     letter_path, numbers, letter_rows(db, user, snapshots),
                     layout=payload.get("layout"), attachment_count=len({original.id for original in originals}),
@@ -497,19 +512,22 @@ def issue_letter(db, user, session_hash, command):
                     file_id=next_id(db, "FILE"),
                     namespace=key,
                     name="Согласование техники",
-                    original_upload_name="Согласование техники.pdf",
+                    original_upload_name=letter_name or "Согласование техники.pdf",
                 )
                 plans.append(letter)
                 from app.arm2.document_file_store import export_name
                 emitted_names = {original.id: export_name(db, db.get(Document, original.document_id), original) for original in originals}
-                render_package(package_path, letter_path, letter["stored_name"], snapshots, originals, emitted_names=emitted_names)
+                render_package(
+                    package_path, letter_path, letter_name or letter["stored_name"], snapshots, originals,
+                    emitted_names=emitted_names,
+                )
                 plans.append(
                     files.prepare_original(
                         package_path,
                         file_id=next_id(db, "FILE"),
                         namespace=key,
                         name="Комплект согласования",
-                        original_upload_name="Комплект согласования.zip",
+                        original_upload_name=package_name or "Комплект согласования.zip",
                         generated_bundle=True,
                     )
                 )
@@ -561,7 +579,7 @@ def issue_letter(db, user, session_hash, command):
                 "letter_file_id": plan["files"][0]["id"],
                 "package_file_id": plan["files"][1]["id"],
                 "response_file_ids": [],
-                "letter_reference": {field: layout[field] for field in ("number", "date") if layout.get(field)},
+                "letter_reference": letter_reference,
                 "response_references": {},
                 "last_response_at": None,
                 "created_at": datetime.fromisoformat(plan["created_at"]),

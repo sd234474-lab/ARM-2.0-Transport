@@ -23,7 +23,7 @@ const can = () => true;
 const candidatePage = (items: unknown[], matched = items.length) => ({items, matched});
 const request = {id: 'APPROVAL-000001', version: 1, contract_number_1: 'К-1', contract_number_2: 'К-2',
   author_id: 1, created_at: '2026-11-22T08:00:00Z', letter_file_id: 'FILE-000002', package_file_id: 'FILE-000003',
-  response_file_ids: [], files: [{id: 'FILE-000002', stored_name: 'Письмо-FILE-000002.pdf'}, {id: 'FILE-000003', stored_name: 'Комплект-FILE-000003.zip'}, {id: 'FILE-000004', stored_name: 'Ответ-FILE-000004.png'}], decisions: [
+  response_file_ids: [], files: [{id: 'FILE-000002', stored_name: 'Письмо-FILE-000002.pdf', download_name: 'Письмо 22 от 08.12.2026.pdf'}, {id: 'FILE-000003', stored_name: 'Комплект-FILE-000003.zip'}, {id: 'FILE-000004', stored_name: 'Ответ-FILE-000004.png'}], decisions: [
     {id: 'APPROVAL-ITEM-000001', vehicle_id: 'VEH-000001', plate_number: 'Е679РН186', volume_m3: 25, state: 'PENDING', version: 1},
     {id: 'APPROVAL-ITEM-000002', vehicle_id: 'VEH-000002', plate_number: 'А001АА186', volume_m3: 27, state: 'PENDING', version: 1}]};
 beforeEach(() => {
@@ -142,6 +142,10 @@ it('saves explicit per-machine decisions with one bounded original and reopens t
       decisions: request.decisions.map((row, i) => ({...row, state: saved ? ['APPROVED', 'REJECTED'][i] : 'PENDING'}))};
   });
   await mount(<ApprovalRoute editable/>, '/arm2/approvals/APPROVAL-000001');
+  await click('Открыть письмо');
+  expect(openFilePreview).toHaveBeenCalledWith('/arm2/approvals/APPROVAL-000001/files/FILE-000002/preview', 'Письмо 22 от 08.12.2026.pdf');
+  expect([...host.querySelectorAll('a')].find(link => link.textContent === 'Скачать ZIP со справками')?.getAttribute('href'))
+    .toContain('/files/FILE-000003/download?for_dispatch=true');
   const choices = host.querySelectorAll('select'); await change(choices[0], 'APPROVED'); await change(choices[1], 'REJECTED');
   const file = new File(['%PDF-test'], 'Ответ.pdf', {type: 'application/pdf'});
   await act(async () => {const input = host.querySelector<HTMLInputElement>('input[type=file]')!; Object.defineProperty(input, 'files', {value: [file]}); input.dispatchEvent(new Event('change', {bubbles: true})); await tick();});

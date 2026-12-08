@@ -4,6 +4,7 @@ import io
 import uuid
 import zipfile
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 from PIL import ImageDraw
@@ -168,14 +169,23 @@ def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa, monkeypat
     assert request["letter_reference"] == {"number": "112", "date": "2026-12-07"}
     assert len(request["decisions"]) == 2
     assert all(d["state"] == "PENDING" for d in request["decisions"])
-    package = c.get(f"/api/arm2/approvals/{request_id}/files/{request['package_file_id']}/download")
+    file_path = f"/api/arm2/approvals/{request_id}/files"
+    package_url = f"{file_path}/{request['package_file_id']}/download"
+    letter_url = f"{file_path}/{request['letter_file_id']}"
+    package = c.get(package_url)
     assert package.status_code == 200
+    expected_stem = "Письмо 112 от 07.12.2026"
+    assert expected_stem + ".zip" in unquote(package.headers["content-disposition"])
+    assert expected_stem + ".pdf" in unquote(c.get(letter_url + "/preview").headers["content-disposition"])
+    assert c.get(package_url, params={"for_dispatch": True}).content == package.content
     with zipfile.ZipFile(io.BytesIO(package.content)) as archive:
         assert len(archive.namelist()) == 4  # letter, two originals, traceable manifest
         assert "manifest.json" in archive.namelist()
-        generated = archive.read(next(n for n in archive.namelist() if "Согласование" in n))
+        generated = archive.read(expected_stem + ".pdf")
         assert generated.startswith(b"%PDF-") and b"%%EOF" in generated[-1024:]
-        assert c.get(f"/api/arm2/approvals/{request_id}/files/{request['letter_file_id']}/download").content == generated
+        response = c.get(letter_url + "/download")
+        assert expected_stem + ".pdf" in unquote(response.headers["content-disposition"])
+        assert response.content == generated
     response_file = png()
     stage_id = str(uuid.uuid4())
     endpoint = f"/api/arm2/approvals/{request_id}"
@@ -223,6 +233,9 @@ def test_correspondence_backfills_older_answers_without_replacing_evidence_or_de
     path = "/api/arm2/approvals/" + ok(created, 201)["request_id"]
     row = ok(c.get(path))
     assert row["letter_reference"] == row["response_references"] == {}
+    package_url = f"{path}/files/{row['package_file_id']}/download"
+    package_before = c.get(package_url).content
+    internal_name = next(file["stored_name"] for file in row["files"] if file["id"] == row["letter_file_id"])
 
     def register(version, number, date, file_id=None):
         return c.patch(path + "/correspondence", json={
@@ -230,9 +243,17 @@ def test_correspondence_backfills_older_answers_without_replacing_evidence_or_de
             "reference": {"number": number, "date": date}, "response_file_id": file_id,
         })
 
-    ok(register(row["version"], "Исх-12", "2026-12-01"))
+    ok(register(row["version"], "Исх/12", "2026-12-01"))
     row = ok(c.get(path))
-    assert row["letter_reference"] == {"number": "Исх-12", "date": "2026-12-01"}
+    assert row["letter_reference"] == {"number": "Исх/12", "date": "2026-12-01"}
+    renamed = c.get(package_url, params={"for_dispatch": True})
+    assert c.get(package_url).content == package_before
+    assert "Письмо Исх_12 от 01.12.2026.zip" in unquote(renamed.headers["content-disposition"])
+    with zipfile.ZipFile(io.BytesIO(package_before)) as original, zipfile.ZipFile(io.BytesIO(renamed.content)) as copied:
+        expected = "Письмо Исх_12 от 01.12.2026.pdf"
+        assert set(copied.namelist()) == (set(original.namelist()) - {internal_name}) | {expected}
+        assert all(copied.read(expected if name == internal_name else name) == original.read(name)
+                   for name in original.namelist())
     for decision, data in zip(row["decisions"], [png(), pdf("second letter")], strict=True):
         stage_id = str(uuid.uuid4())
         name = "reply.png" if data.startswith(b"\x89PNG") else "reply.pdf"

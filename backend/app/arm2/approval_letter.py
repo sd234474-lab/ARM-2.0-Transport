@@ -2,7 +2,9 @@
 
 import json
 import os
+import shutil
 import zipfile
+from copy import copy
 from datetime import date
 from pathlib import Path
 
@@ -14,6 +16,15 @@ WIDTH, HEIGHT, MARGIN = 1240, 1754, 94
 TEXT_WIDTH = WIDTH - 2 * MARGIN
 DEFAULT_SUBJECT = "О согласовании техники"
 DEFAULT_BODY = "Просим согласовать технику по указанным контрактам. Объёмы кузовов приведены по справкам о тарировке."
+MAX_PACKAGE_CONTENT = 256 * 1024 * 1024
+
+
+def outgoing_file_name(reference, extension):
+    number, day = reference.get("number"), reference.get("date")
+    if not number or not day:
+        return None
+    portable_number = files.safe_filename_stem(number, punctuation=" .-_()", max_bytes=220)
+    return f"Письмо {portable_number} от {date.fromisoformat(day):%d.%m.%Y}.{extension}"
 
 
 def _font(size, bold=False):
@@ -150,7 +161,7 @@ def render_letter(path, numbers, rows, *, layout=None, attachment_count=0):
 
 
 def render_package(path, letter_path, letter_name, snapshots, originals, *, emitted_names=None):
-    # Files have globally unique platform names. Never extract client ZIP members.
+    # Attachments keep their platform names. Never extract client ZIP members.
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as package:
         package.write(letter_path, files.original_name(letter_name))
         total = letter_path.stat().st_size
@@ -165,7 +176,7 @@ def render_package(path, letter_path, letter_name, snapshots, originals, *, emit
                 raise ValueError("В комплекте совпали имена оригиналов; выпуск остановлен")
             names.add(name)
             total += original.size
-            if total > 256 * 1024 * 1024:
+            if total > MAX_PACKAGE_CONTENT:
                 raise ValueError("Комплект превышает 256 МиБ; выберите меньше машин")
             local = files.download(original)
             try:
@@ -173,3 +184,35 @@ def render_package(path, letter_path, letter_name, snapshots, originals, *, emit
             finally:
                 local.unlink(missing_ok=True)
         package.writestr("manifest.json", json.dumps(snapshots, ensure_ascii=False, indent=2))
+
+
+def dispatch_package(path, stored_letter_name, outgoing_name):
+    """Prepare a dispatch copy of an earlier ZIP while preserving its verified original."""
+    target = None
+    try:
+        with zipfile.ZipFile(path) as original:
+            entries = original.infolist()
+            names = [entry.filename for entry in entries]
+            if outgoing_name in names:
+                return path
+            if names.count(stored_letter_name) != 1 or len(names) != len(set(names)):
+                raise files.StorageUnavailable("В комплекте не удалось однозначно определить исходящее письмо")
+            if sum(entry.file_size for entry in entries if entry.filename != "manifest.json") > MAX_PACKAGE_CONTENT:
+                raise files.StorageUnavailable("Комплект превышает допустимый размер")
+            target = files.fresh_path()
+            with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as result:
+                result.comment = original.comment
+                for entry in entries:
+                    updated = copy(entry)
+                    updated.filename = files.original_name(
+                        outgoing_name if entry.filename == stored_letter_name else entry.filename
+                    )
+                    with original.open(entry) as source, result.open(updated, "w") as member:
+                        shutil.copyfileobj(source, member)
+        path.unlink(missing_ok=True)
+        return target
+    except Exception:
+        path.unlink(missing_ok=True)
+        if target is not None:
+            target.unlink(missing_ok=True)
+        raise
