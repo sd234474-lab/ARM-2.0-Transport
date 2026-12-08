@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -23,6 +24,17 @@ def test_config(monkeypatch, tmp_path):
 
 
 @pytest.fixture(scope="session")
+def migration_head():
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    heads = ScriptDirectory.from_config(config).get_heads()
+    assert len(heads) == 1, heads
+    return heads[0]
+
+
+@pytest.fixture(scope="session")
 def database_url():
     url = os.getenv("TEST_DATABASE_URL")
     if not url:
@@ -42,7 +54,7 @@ def database_url():
     with admin_engine.begin() as connection:
         connection.execute(text("DROP SCHEMA public CASCADE"))
         connection.execute(text("CREATE SCHEMA public"))
-    config = Config(str(__import__("pathlib").Path(__file__).parents[1] / "alembic.ini"))
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     command.upgrade(config, "head")
     admin_engine.dispose()
     yield url
@@ -55,7 +67,6 @@ def database_url():
 
 @pytest.fixture
 def isolated_arm2_database_url(request):
-    from pathlib import Path
     from re import fullmatch
     from uuid import uuid4
 

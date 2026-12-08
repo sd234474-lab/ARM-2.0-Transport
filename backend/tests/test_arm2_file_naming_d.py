@@ -220,7 +220,7 @@ def test_migration_0072_to_0073_preserves_data_and_guards_naming_history(qa):
     from alembic import command
     c, db, *_ = qa
     config = Config(str(Path(__file__).resolve().parents[1] / 'alembic.ini'))
-    assert ScriptDirectory.from_config(config).get_heads() == ['0076']
+    assert ScriptDirectory.from_config(config).get_current_head() is not None
     before = db.execute(select(DocumentKind.id, DocumentKind.name, DocumentKind.version, DocumentKind.file_naming_template)).all()
     db.rollback()
     command.downgrade(config, '0072')
@@ -238,7 +238,7 @@ def test_migration_0072_to_0073_preserves_data_and_guards_naming_history(qa):
     assert db.scalar(text('SELECT version_num FROM alembic_version')) == '0073'
 
 
-def test_real_restore_includes_new_preset_and_confirmed_vehicle_proof(qa, monkeypatch, tmp_path):
+def test_real_restore_includes_new_preset_and_confirmed_vehicle_proof(qa, monkeypatch, tmp_path, migration_head):
     import test_arm2_approval_restore as restore
     original = restore.prepare
     def configured(environment):
@@ -251,4 +251,4 @@ def test_real_restore_includes_new_preset_and_confirmed_vehicle_proof(qa, monkey
             'expected_version':kind['version']}))
         return result
     monkeypatch.setattr(restore, 'prepare', configured)
-    restore.test_sql_and_file_runtime_restore_reopens_evidence_and_resumes_private_reply(qa, monkeypatch, tmp_path)
+    restore.test_sql_and_file_runtime_restore_reopens_evidence_and_resumes_private_reply(qa, monkeypatch, tmp_path, migration_head)
