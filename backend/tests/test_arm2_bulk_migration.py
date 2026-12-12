@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 from alembic.config import Config
+from arm2_migration_history import assert_history_extension, history_additions
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 
@@ -41,8 +42,31 @@ def snapshot(engine):
                 for table in ("arm2_vehicles", "arm2_history_events", "users")}
 
 
+@pytest.fixture
+def clean_bulk_history_additions(isolated_arm2_database_at, monkeypatch, migration_head):
+    try:
+        # Match the schema immediately before the bulk test upgrades to HEAD.
+        with isolated_arm2_database_at("0068") as url, monkeypatch.context() as environment:
+            environment.setenv("DATABASE_URL", url)
+            settings.cache_clear()
+            config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
+            engine = create_engine(url)
+            try:
+                before = snapshot(engine)["arm2_history_events"]
+                command.upgrade(config, "head")
+                with engine.connect() as conn:
+                    assert conn.scalar(text("SELECT version_num FROM alembic_version")) == migration_head
+                return history_additions(before, snapshot(engine)["arm2_history_events"])
+            finally:
+                engine.dispose()
+    finally:
+        settings.cache_clear()
+
+
 @pytest.mark.parametrize("isolated_arm2_database_url", ["0075"], indirect=True)
-def test_empty_bulk_schema_roundtrip_preserves_vehicle_history_and_sequence(migrated):
+def test_empty_bulk_schema_roundtrip_preserves_vehicle_history_and_sequence(
+    migrated, clean_bulk_history_additions, migration_head,
+):
     engine, config, db, _, vehicle, _ = migrated
     before = snapshot(engine)
     db.rollback()
@@ -57,9 +81,15 @@ def test_empty_bulk_schema_roundtrip_preserves_vehicle_history_and_sequence(migr
     with engine.connect() as conn:
         assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0068"
         assert conn.exec_driver_sql("SELECT last_value,is_called FROM arm2_vehicle_id_seq").one() == (1, True)
-    # Restore the current schema before comparing its complete row, including nullable proof.
+    # Recheck the complete vehicle row after restoring the current schema.
     command.upgrade(config, "head")
-    assert snapshot(engine) == before
+    after = snapshot(engine)
+    for table in ("arm2_vehicles", "users"):
+        assert after[table] == before[table]
+    assert_history_extension(before["arm2_history_events"], after["arm2_history_events"], clean_bulk_history_additions)
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == migration_head
+        assert conn.exec_driver_sql("SELECT last_value,is_called FROM arm2_vehicle_id_seq").one() == (1, True)
     assert db.get(Vehicle, vehicle.id).id == vehicle.id
 
 
