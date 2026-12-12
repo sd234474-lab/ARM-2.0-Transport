@@ -29,7 +29,11 @@ class HistoryEvent(Base):
     )
 
     __table_args__ = (
-        CheckConstraint("object_type IN ('TYPE','VEH','CP','ORG','CPREP','ORGREP','DOC-KIND','DOCUMENT','APPROVAL','APPROVAL-ITEM')", name="ck_arm2_history_object_type"),
+        CheckConstraint(
+            "object_type IN ('TYPE','VEH','CP','ORG','CPREP','ORGREP','DOC-KIND','DOCUMENT',"
+            "'APPROVAL','APPROVAL-ITEM','UNIT','UNIT-GRP')",
+            name="ck_arm2_history_object_type",
+        ),
         CheckConstraint(
             "(object_type = 'TYPE' AND object_id ~ '^TYPE-[0-9]{6,}$') OR "
             "(object_type = 'VEH' AND object_id ~ '^VEH-[0-9]{6,}$') OR "
@@ -40,7 +44,9 @@ class HistoryEvent(Base):
             "(object_type = 'DOC-KIND' AND object_id ~ '^DOC-KIND-[0-9]{6,}$') OR "
             "(object_type = 'DOCUMENT' AND object_id ~ '^DOCUMENT-[0-9]{6,}$') OR "
             "(object_type = 'APPROVAL' AND object_id ~ '^APPROVAL-[0-9]{6,}$') OR "
-            "(object_type = 'APPROVAL-ITEM' AND object_id ~ '^APPROVAL-ITEM-[0-9]{6,}$')",
+            "(object_type = 'APPROVAL-ITEM' AND object_id ~ '^APPROVAL-ITEM-[0-9]{6,}$') OR "
+            "(object_type = 'UNIT' AND object_id ~ '^UNIT-[0-9]{6,}$') OR "
+            "(object_type = 'UNIT-GRP' AND object_id ~ '^UNIT-GRP-[0-9]{6,}$')",
             name="ck_arm2_history_object_id",
         ),
         CheckConstraint("operation IN ('CREATED', 'UPDATED', 'MARKED', 'UNMARKED', 'DELETED')", name="ck_arm2_history_operation"),

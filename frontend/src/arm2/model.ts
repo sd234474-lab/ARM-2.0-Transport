@@ -2,6 +2,8 @@ import { ApiError } from '../api';
 import type { Kind, RecordData, Scalar } from './api';
 
 export const labels: Record<string, string> = {
+  symbol: 'Обозначение', factor: 'Коэффициент к базовой единице', group_id: 'Группа', base_unit_id: 'Базовая единица',
+  group_name: 'Наименование группы', is_base: 'Базовая единица',
   type: 'Тип контрагента', current_revision_id: 'Текущая редакция комплекта', file_naming_template: 'Шаблон имени файла',
   plate_category: 'Тип государственного номера',
   kind_ref: 'Тип документа', parent_type: 'Тип родителя', parent_id: 'Родитель', description: 'Описание', archive_state: 'Архивность', display_state: 'Состояние документа',

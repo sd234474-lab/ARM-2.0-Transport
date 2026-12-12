@@ -28,6 +28,7 @@ def test_vehicle_type_update_is_version_safe_and_transactional(isolated_arm2_dat
     engine = create_engine(isolated_arm2_database_url, poolclass=NullPool)
 
     with Session(engine) as db:
+        history_count = db.scalar(select(func.count()).select_from(HistoryEvent))
         principal = User(
             login="type-update-admin",
             name="type-update-admin",
@@ -208,5 +209,5 @@ def test_vehicle_type_update_is_version_safe_and_transactional(isolated_arm2_dat
             ("TYPE-000001", 5),
             ("TYPE-000002", 1),
         ]
-        assert db.scalar(select(func.count()).select_from(HistoryEvent)) == 6
+        assert db.scalar(select(func.count()).select_from(HistoryEvent)) == history_count + 6
     engine.dispose()

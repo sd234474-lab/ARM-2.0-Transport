@@ -58,6 +58,7 @@ const keyOf = (object: ObjectKey) => `${object.object_type}:${object.object_id}`
 const labelOf = (row: Mark) => row.name === row.object_id ? row.object_id : `${row.name} · ${row.object_id}`;
 const batchLimit = 100;
 const objectTypes: Record<string, string> = {
+  UNIT: 'Единица измерения', 'UNIT-GRP': 'Группа единиц',
   VEH: 'Машина', TYPE: 'Тип техники', CP: 'Контрагент', ORG: 'Организация', CPREP: 'Представитель контрагента',
   ORGREP: 'Представитель организации', 'DOC-KIND': 'Тип документа', DOCUMENT: 'Документ',
   APPROVAL: 'Согласование', 'APPROVAL-ITEM': 'Решение по машине',

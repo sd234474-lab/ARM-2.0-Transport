@@ -27,6 +27,7 @@ def api(isolated_arm2_database_url, monkeypatch):
 
     try:
         with Session(engine(), expire_on_commit=False) as db:
+            db.info["history_count_before_test"] = db.scalar(select(func.count()).select_from(HistoryEvent))
             user = User(login="kind-api", name="kind-api", password_hash=hasher.hash("doc-kind-password-123"),
                         role="OPERATOR", active=True, permissions=[VIEW, EDIT])
             db.add(user)
@@ -55,7 +56,9 @@ def post(client, values=None):
 
 def counts(db):
     db.expire_all()
-    return tuple(db.scalar(select(func.count()).select_from(model)) for model in (DocumentKind, HistoryEvent))
+    kinds = db.scalar(select(func.count()).select_from(DocumentKind))
+    events = db.scalar(select(func.count()).select_from(HistoryEvent)) - db.info["history_count_before_test"]
+    return kinds, events
 
 
 def test_api_create_commit_read_update_noop_conflict_and_history(api):

@@ -1,4 +1,5 @@
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -65,8 +66,8 @@ def database_url():
     settings.cache_clear()
 
 
-@pytest.fixture
-def isolated_arm2_database_url(request):
+@contextmanager
+def _isolated_arm2_database_at(revision):
     from re import fullmatch
     from uuid import uuid4
 
@@ -109,7 +110,7 @@ def isolated_arm2_database_url(request):
         settings.cache_clear()
         try:
             config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
-            command.upgrade(config, getattr(request, "param", "head"))
+            command.upgrade(config, revision)
         finally:
             if previous is None:
                 os.environ.pop("DATABASE_URL", None)
@@ -139,6 +140,17 @@ def isolated_arm2_database_url(request):
                         )
             finally:
                 cleanup_engine.dispose()
+
+
+@pytest.fixture
+def isolated_arm2_database_url(request):
+    with _isolated_arm2_database_at(getattr(request, "param", "head")) as url:
+        yield url
+
+
+@pytest.fixture
+def isolated_arm2_database_at():
+    return _isolated_arm2_database_at
 
 
 @pytest.fixture

@@ -124,7 +124,12 @@ def book_bytes(book):
 def counts(engine):
     from app.arm2.history_models import HistoryEvent
     with Session(engine) as db:
-        return tuple(db.scalar(select(func.count()).select_from(m)) for m in (Vehicle, HistoryEvent, BulkReceipt))
+        vehicles = db.scalar(select(func.count()).select_from(Vehicle))
+        history = db.scalar(select(func.count()).select_from(HistoryEvent).where(
+            HistoryEvent.source != "arm2-migration"
+        ))
+        receipts = db.scalar(select(func.count()).select_from(BulkReceipt))
+        return vehicles, history, receipts
 
 
 def test_full_filtered_export_text_cells_and_signed_noop(bulk):
