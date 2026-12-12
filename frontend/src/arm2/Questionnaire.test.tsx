@@ -346,6 +346,33 @@ it('reopens a running acceptance and displays progress without registering a new
   expect(host.querySelector('[aria-label="Протокол приёмки анкеты"]')).not.toBeNull();
 });
 
+it('polls a committed receipt until the worker publishes terminal success',async()=>{
+  job=operation({command_id:'committed',revision:draft.revision},'RUNNING',{receipt:clone(receipt)});
+  vi.useFakeTimers();
+  try{
+    await act(async()=>{root.render(<MemoryRouter initialEntries={['/arm2/questionnaires?draft='+draft.id]}>
+      <Questionnaire can={()=>true}/>
+    </MemoryRouter>);});
+    const requests=(method:string)=>vi.mocked(api).mock.calls.filter(([path,verb])=>path.endsWith('/operation')&&verb===method);
+    const before=requests('GET').length;
+    await act(async()=>{await vi.advanceTimersByTimeAsync(2000);});
+    expect(requests('GET').length).toBeGreaterThan(before);
+    expect(host.textContent).toContain('Можно перейти к другой работе');
+    expect(host.textContent).not.toContain('Изменения приняты');
+    expect(host.querySelector('[aria-label="Протокол приёмки анкеты"]')).toBeNull();
+
+    job={...job,state:'SUCCEEDED'};
+    applied=true;
+    await act(async()=>{await vi.advanceTimersByTimeAsync(2000);});
+    expect(host.querySelector('[aria-label="Протокол приёмки анкеты"]')).not.toBeNull();
+    expect(host.textContent).toContain('Изменения приняты');
+    expect(requests('POST')).toHaveLength(0);
+  }finally{
+    vi.useRealTimers();
+  }
+});
+
+
 it('T24 a 409 preserves the server draft and offers explicit reopen before changing decisions',async()=>{
   await mount('/arm2/questionnaires?draft='+draft.id);await selectCP();await acceptPhone();stale=true;
   await click('Принять изменения');

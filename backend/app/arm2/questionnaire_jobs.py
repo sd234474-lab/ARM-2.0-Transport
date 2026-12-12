@@ -34,10 +34,12 @@ def receipt_for(db, job, *, user=None):
 
 def status(db, job, draft, *, user=None):
     receipt = receipt_for(db, job, user=user)
+    # A receipt proves the domain commit. The worker publishes completion only
+    # after its cleanup attempt has returned and released its file lock.
     return {
         'id': job.id, 'draft_id': job.resource_id, 'filename': draft.filename, 'revision': job.payload['revision'],
-        'state': 'SUCCEEDED' if receipt else job.state, 'progress': job.progress,
-        'failure': None if receipt else job.failure, 'updated_at': job.updated_at.isoformat(),
+        'state': job.state, 'progress': job.progress,
+        'failure': job.failure, 'updated_at': job.updated_at.isoformat(),
         'without_documents': job.payload['without_documents'],
         **({'receipt': receipt} if user else {}),
     }
@@ -90,8 +92,8 @@ def enqueue(db, user, identifier, operation_id, revision, preview_id, session_ha
             if job := existing():
                 return status(db, job, draft, user=user)
             previous = latest(db, identifier)
-            if (draft.status == 'ACCEPTED' and previous
-                    and all(previous.payload[key] == value for key, value in selection.items())
+            # A partial acceptance also has a receipt, but leaves the draft open at a new revision.
+            if (previous and all(previous.payload[key] == value for key, value in selection.items())
                     and receipt_for(db, previous)):
                 return status(db, previous, draft, user=user)
             if (draft.status != 'OPEN' or draft.revision != revision or not draft.preview
@@ -118,10 +120,15 @@ def enqueue(db, user, identifier, operation_id, revision, preview_id, session_ha
 def apply_job(database, job, report):
     result = run_apply(database, job, report)
     if result is None and not job.payload['without_documents']:
-        with Session(database) as db:
-            user = db.get(User, job.author_id)
-            if user:
-                store.cleanup(db, user, job.resource_id, operation_id=job.id)
+        try:
+            with Session(database) as db:
+                user = db.get(User, job.author_id)
+                if user:
+                    store.cleanup(db, user, job.resource_id, operation_id=job.id)
+        except Exception as error:
+            # The receipt is durable. Unfinished uploads remain in the cleanup
+            # journal, even if the secondary attempt fails before updating it.
+            log.warning('arm2_questionnaire_cleanup_error=%s', type(error).__name__)
     return result
 
 
