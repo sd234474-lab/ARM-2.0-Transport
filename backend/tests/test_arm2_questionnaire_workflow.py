@@ -6,6 +6,7 @@ import re
 import stat
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from threading import Event
 from time import monotonic, sleep
 from uuid import uuid4
@@ -219,6 +220,198 @@ def test_background_acceptance_shows_real_progress_and_coalesces_requests(b5, mo
     checked = check(client.post('/api/arm2/deletion/preview', json=selection))
     assert not any(item['purpose'] == 'OPEN_OPERATION' for item in checked['dependencies'])
     assert 'payload' not in saved and 'session_hash' not in saved
+
+
+@pytest.fixture
+def run_background_job(b5, monkeypatch):
+    from app.arm2 import background_operations, questionnaire_jobs, questionnaire_store
+
+    database = b5[1].get_bind()
+    work_once = background_operations.work_once
+    monkeypatch.setattr(background_operations, 'work_once', lambda *_: False)
+
+    def run(handler=questionnaire_jobs.apply_job):
+        return work_once(database, {questionnaire_store.APPLY_OPERATION: handler})
+
+    return run
+
+
+def assert_replayed_operation(client, draft, body, saved):
+    path = operation_endpoint(draft)
+    for retry_body in (body, {**body, 'command_id': str(uuid4())}):
+        replay = check(client.post(path, json=retry_body), 202)
+        assert replay['id'] == saved['id'] and replay['state'] == 'SUCCEEDED'
+        assert replay['receipt'] == saved['receipt']
+
+
+def test_background_commit_is_visible_before_cleanup_finishes_but_completion_waits(b5, monkeypatch, run_background_job):
+    from app.arm2 import questionnaire_store as store
+    from app.arm2.file_read_guard import READ_KEY, ensure_no_download
+
+    client, db, _, parents, _, disk = b5
+    draft = background_draft(client, parents['cp'])
+    selection = mark_counterparty_for_deletion(client, parents['cp'])
+    path, body = operation_endpoint(draft), operation_command(draft)
+    entered, release = Event(), Event()
+    protect = store.protected_cleanup
+
+    @contextmanager
+    def pause_in_cleanup(database):
+        with protect(database):
+            entered.set()
+            assert release.wait(10)
+            yield
+
+    monkeypatch.setattr(store, 'protected_cleanup', pause_in_cleanup)
+    queued = check(client.post(path, json=body), 202)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(run_background_job)
+        try:
+            assert entered.wait(10)
+            job = db.get(BackgroundOperation, queued['id'], populate_existing=True)
+            receipt = db.get(QuestionnaireReceipt, body['command_id'])
+            assert job.state == 'RUNNING' and receipt is not None
+            assert receipt.result['event_ids'] and count(db, DocumentFile) == 1
+            assert db.scalars(text("""
+                SELECT mode FROM pg_locks
+                WHERE locktype = 'advisory' AND classid = 0 AND objid = :key AND objsubid = 1 AND granted
+                AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            """), {'key': READ_KEY}).all() == ['ExclusiveLock']
+            with db.get_bind().connect() as probe:
+                assert not probe.scalar(text('SELECT pg_try_advisory_xact_lock_shared(:key)'), {'key': READ_KEY})
+            state = check(client.get(path))
+            journal = check(client.get('/api/arm2/questionnaires/operations'))
+            replay = client.post(path, json=body)
+            assert replay.status_code == 409 and 'Выполняется удаление объектов' in replay.json()['detail']
+            assert client.post('/api/arm2/deletion/preview', json=selection).status_code == 409
+            assert state['receipt']['event_ids'] == receipt.result['event_ids']
+            assert state['state'] == 'RUNNING', (job.state, state['state'], 'exclusive READ_KEY', replay.status_code)
+            assert journal[0]['id'] == queued['id'] and journal[0]['state'] == 'RUNNING'
+        finally:
+            release.set()
+        assert future.result(timeout=10)
+
+    saved = check(client.get(path))
+    assert saved['state'] == 'SUCCEEDED' and saved['failure'] is None
+    assert saved['receipt'] == state['receipt']
+    assert check(client.get('/api/arm2/questionnaires/operations'))[0]['state'] == 'SUCCEEDED'
+    assert_replayed_operation(client, draft, body, saved)
+    assert reopen(client, draft)['receipt'] == saved['receipt']
+    checked = check(client.post('/api/arm2/deletion/preview', json=selection))
+    assert not any(item['purpose'] == 'OPEN_OPERATION' for item in checked['dependencies'])
+    assert count(db, QuestionnaireReceipt) == 1 and len(disk.uploads) == 1
+
+    # An unrelated DEL transaction still excludes protected replays and reads.
+    with Session(db.get_bind()) as deleting:
+        ensure_no_download(deleting)
+        assert check(client.get(path))['state'] == 'SUCCEEDED'
+        assert client.post(path, json=body).status_code == 409
+        assert client.get(path.removesuffix('/operation')).status_code == 409
+    assert_replayed_operation(client, draft, body, saved)
+
+
+@pytest.mark.parametrize('cleanup_failure', ['pending', 'unexpected'])
+def test_background_recovers_a_committed_receipt_and_finishes_even_if_cleanup_fails(
+    b5, monkeypatch, run_background_job, cleanup_failure,
+):
+    from app.arm2 import document_file_storage as files
+    from app.arm2 import questionnaire_jobs as jobs
+    from app.arm2 import questionnaire_store as store
+
+    client, db, _, parents, _, disk = b5
+    draft = background_draft(client, parents['cp'])
+    path, body = operation_endpoint(draft), operation_command(draft)
+    queued = check(client.post(path, json=body), 202)
+
+    class WorkerInterrupted(BaseException):
+        pass
+
+    def interrupt_after_commit(database, job, report):
+        assert jobs.run_apply(database, job, report) is None
+        raise WorkerInterrupted
+
+    with pytest.raises(WorkerInterrupted):
+        run_background_job(interrupt_after_commit)
+
+    committed = check(client.get(path))
+    assert committed['state'] == 'RUNNING' and committed['receipt']['event_ids']
+    assert check(client.get('/api/arm2/questionnaires/operations'))[0]['state'] == 'RUNNING'
+    saved_file = db.scalar(select(DocumentFile))
+    file_id, document_id = saved_file.id, saved_file.document_id
+    original = disk.location(saved_file.storage_ref)
+    assert original.read_bytes() == pdf()
+    assert count(db, QuestionnaireReceipt) == 1 and len(disk.uploads) == 1
+    stored_receipt = db.get(QuestionnaireReceipt, body['command_id'])
+    fingerprint = stored_receipt.fingerprint
+    expected = snapshot(db)
+
+    calls = []
+
+    def record_apply(*_args, **_kwargs):
+        calls.append('apply')
+        pytest.fail('A committed receipt must prevent a second call to SAVE')
+
+    def cleanup_error(*_args, **_kwargs):
+        if cleanup_failure == 'pending':
+            raise OSError('Synthetic local cleanup failure')
+        raise RuntimeError('Synthetic unexpected cleanup failure')
+
+    monkeypatch.setattr(store, 'apply', record_apply)
+    with monkeypatch.context() as broken:
+        if cleanup_failure == 'pending':
+            broken.setattr(files, 'verified_stage', cleanup_error)
+        else:
+            broken.setattr(store, 'cleanup', cleanup_error)
+        assert run_background_job()
+
+    assert calls == []
+    finished = check(client.get(path))
+    assert finished['id'] == queued['id'] and finished['state'] == 'SUCCEEDED' and finished['failure'] is None
+    assert finished['receipt'] == committed['receipt']
+    assert_replayed_operation(client, draft, body, finished)
+    assert reopen(client, draft)['receipt'] == finished['receipt']
+    ledger = db.scalar(select(QuestionnaireUpload).where(
+        QuestionnaireUpload.draft_id == draft['id'],
+    ).execution_options(populate_existing=True))
+    assert ledger.state == 'ACCEPTED'
+    if cleanup_failure == 'pending':
+        assert ledger.prepared['cleanup_v1']['local'] == 'PENDING_LOCAL'
+        assert ledger.prepared['cleanup_v1']['complete'] is False
+    cleanup_list = '/api/arm2/questionnaires/cleanup'
+    assert [row['id'] for row in check(client.get(cleanup_list))] == [draft['id']]
+    assert check(client.post(path.removesuffix('/operation') + '/cleanup'))['pending'] == 0
+    assert check(client.get(cleanup_list)) == []
+    assert count(db, QuestionnaireReceipt) == 1 and len(disk.uploads) == 1
+    assert db.get(QuestionnaireReceipt, body['command_id']).fingerprint == fingerprint
+    assert snapshot(db) == expected
+    assert original.read_bytes() == pdf()
+    document = f"/api/arm2/cp/{parents['cp']}/documents/{document_id}"
+    revision_id = bundle(client, document)['current_revision_id']
+    response = client.get(f'{document}/revisions/{revision_id}/files/{file_id}/download')
+    assert response.status_code == 200 and response.content == pdf()
+
+
+def test_background_acceptance_without_documents_replays_the_receipt_and_retains_uploads(b5, run_background_job):
+    from app.arm2.document_file_storage import private_path
+
+    client, db, _, parents, _, disk = b5
+    draft = background_draft(client, parents['cp'])
+    path = operation_endpoint(draft)
+    body = {**operation_command(draft), 'without_documents': True}
+    queued = check(client.post(path, json=body), 202)
+    assert run_background_job()
+    saved = check(client.get(path))
+    assert saved['id'] == queued['id'] and saved['state'] == 'SUCCEEDED' and saved['without_documents']
+    assert saved['receipt']['documents_pending'] and saved['receipt']['event_ids']
+    assert check(client.get('/api/arm2/questionnaires/operations'))[0]['state'] == 'SUCCEEDED'
+    assert_replayed_operation(client, draft, body, saved)
+    reopened = reopen(client, draft)
+    assert reopened['status'] == 'OPEN' and reopened['revision'] == draft['revision'] + 1
+    assert reopened['documents_pending'] and reopened['receipt'] == saved['receipt']
+    assert count(db, QuestionnaireReceipt) == count(db, BackgroundOperation) == 1
+    assert count(db, DocumentFile) == 0 and not disk.uploads
+    stage_id = db.scalar(select(QuestionnaireUpload.id).where(QuestionnaireUpload.draft_id == draft['id']))
+    assert private_path(stage_id).read_bytes() == pdf()
 
 
 def test_background_failure_is_explicit_and_orphaned_running_job_recovers(b5, monkeypatch):

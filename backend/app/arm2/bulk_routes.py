@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
+from app.arm2.approval_models import CustomerFilter
 from app.arm2.bulk_diff import CLEARABLE, owner_access, preview, state, validate_value
 from app.arm2.bulk_models import BulkCleanup, BulkReceipt, BulkSession
 from app.arm2.bulk_parse import MAX_BYTES, MAX_CELL, MAX_COLS, MAX_ROWS
@@ -58,6 +59,7 @@ class ExportQuery(Command):
     wialon: Literal["missing"] | None = None
     sort: Literal["name", "plate_number", "type", "owner", "accounting_state"] = "name"
     direction: Literal["asc", "desc"] = "asc"
+    customer: CustomerFilter | None = None
 
 
 class Draft(Command):

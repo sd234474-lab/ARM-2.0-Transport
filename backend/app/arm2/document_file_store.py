@@ -363,21 +363,14 @@ def accept(db, user, session_hash, ptype, pid, docid, expected_version, key, sel
         for item in plan["files"]:
             reauthorize(db, user, session_hash, ptype, pid, docid)
             db.commit()
-            provider = files.storage()
-            if not files.verify_remote(type("FileMetadata", (), item), provider):
+            original = type("FileMetadata", (), item)
+            if not files.verify_remote(original):
                 if not item["stage_id"]:
                     raise files.StorageUnavailable("Оригинал недоступен; текущая редакция не изменена")
                 stage = owned_stage(db, user, session_hash, docid, item["stage_id"], valid_at=started_at)
                 path = files.verified_stage(stage)
                 db.commit()
-                try:
-                    provider.upload(path, item["storage_ref"], item["sha256"])
-                except Exception:
-                    raise files.StorageUnavailable(
-                        "Хранилище не подтвердило сохранение оригинала; повторите запрос"
-                    ) from None
-                if not files.verify_remote(type("FileMetadata", (), item), provider):
-                    raise files.StorageUnavailable("Хранилище не подтвердило SHA и размер оригинала")
+                files.upload_original(original, path)
             plan = {**plan, "uploaded": list(dict.fromkeys([*plan["uploaded"], item["id"]]))}
             attempt.plan = plan
             db.commit()  # Reconciliation knows which private originals were uploaded if SQL publication later fails.

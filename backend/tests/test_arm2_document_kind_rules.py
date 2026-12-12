@@ -24,6 +24,7 @@ from app.models import User
 def service(isolated_arm2_database_url):
     engine = create_engine(isolated_arm2_database_url, poolclass=NullPool)
     with Session(engine, expire_on_commit=False) as db:
+        db.info["history_count_before_test"] = db.scalar(select(func.count()).select_from(HistoryEvent))
         user = User(login="kind-rules", name="kind-rules", password_hash="unused", role="OPERATOR", active=True,
                     permissions=["arm2_doc_kind_view", "arm2_doc_kind_edit"])
         db.add(user)
@@ -33,7 +34,9 @@ def service(isolated_arm2_database_url):
 
 
 def counts(db):
-    return tuple(db.scalar(select(func.count()).select_from(model)) for model in (DocumentKind, HistoryEvent))
+    kinds = db.scalar(select(func.count()).select_from(DocumentKind))
+    events = db.scalar(select(func.count()).select_from(HistoryEvent)) - db.info["history_count_before_test"]
+    return kinds, events
 
 
 def test_settings_roundtrip_canonical_noop_diff_and_conflict(service):

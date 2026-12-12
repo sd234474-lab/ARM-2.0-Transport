@@ -72,6 +72,19 @@ it('no catalog permission makes no API requests and exposes no editable deep lin
   expect(element.querySelector('form')).toBeNull();
 });
 
+it.each([
+  ['/arm2/cp', () => true, 'Контрагенты'],
+  ['/arm2/deletion', () => true, 'Удаление объектов'],
+  ['/arm2/deletion', (permission: string) => permission === 'arm2_cp_view', 'Контрагенты'],
+])('keeps deletion separate from the catalog links on %s', async (path, can, heading) => {
+  mockAPI(async url => url.startsWith('/arm2/deletion/') ? {items: [], has_more: false} : defaults(url));
+  await mount(path, can);
+  expect(element.querySelector('h2')?.textContent).toBe(heading);
+  expect(element.querySelector('a[href="/arm2/deletion"]')).toBeNull();
+  expect(!!element.querySelector('nav[aria-label="Справочники АРМ 2.0"]')).toBe(heading === 'Контрагенты');
+  expect(vi.mocked(api).mock.calls.some(([url]) => url.startsWith('/arm2/deletion/'))).toBe(heading === 'Удаление объектов');
+});
+
 it('opens a vehicle card from the plate cell and keeps the section selected', async () => {
   mockAPI(async path => path.startsWith('/arm2/vehicles?') ? [vehicle] : defaults(path));
   await mount('/arm2/veh');
@@ -84,6 +97,21 @@ it('opens a vehicle card from the plate cell and keeps the section selected', as
   await act(async () => {plate.click(); await tick();});
   expect(api).toHaveBeenCalledWith('/arm2/vehicles/VEH-1', 'GET', undefined, expect.any(AbortSignal));
   expect(section?.querySelector('[aria-current]')?.getAttribute('aria-label')).toBe('Техника');
+});
+
+it('shows customer decisions and filters the whole vehicle directory for unapproved trucks', async () => {
+  const pending = {...vehicle, id:'VEH-2', name:'Ожидает решения', customer_state:'PENDING'};
+  mockAPI(async path => path.startsWith('/arm2/vehicles?') ?
+    (path.includes('customer=NOT_APPROVED') ? [pending] : [{...vehicle, customer_state:'APPROVED'}, pending]) :
+    defaults(path));
+  await mount('/arm2/veh?type_id=TYPE-1');
+  expect(element.querySelector('tbody tr')?.textContent).toContain('Согласовано');
+  await change('Решение заказчика', 'NOT_APPROVED');
+  expect(vi.mocked(api).mock.calls.some(([path]) =>
+    path.startsWith('/arm2/vehicles/search?') && path.includes('type_id=TYPE-1') && path.includes('customer=NOT_APPROVED'),
+  )).toBe(true);
+  expect(element.querySelectorAll('tbody tr')).toHaveLength(1);
+  expect(element.querySelector('tbody tr')?.textContent).toContain('Ожидает ответа');
 });
 
 it('loads counterparty documents through the selected parent and keeps tabs scoped', async () => {

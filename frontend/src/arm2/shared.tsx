@@ -35,8 +35,8 @@ export function ErrorMessage({error, retry}: {error: unknown; retry?: () => void
   useEffect(() => { if (error) ref.current?.focus(); }, [error]);
   return error ? <div ref={ref} tabIndex={-1} role="alert" className="error">{errorText(error)} {retry && <button type="button" onClick={retry}>Повторить</button>}</div> : null;
 }
-export function Pagination({offset, count, change}: {offset: number; count: number; change: (offset: number) => void}) {
-  return <nav className="arm2-actions" aria-label="Страницы"><button type="button" disabled={offset === 0} onClick={() => change(Math.max(0, offset - pageSize))}>Предыдущая страница</button><span>Страница {offset / pageSize + 1}</span><button type="button" disabled={count < pageSize} onClick={() => change(offset + pageSize)}>Следующая страница</button></nav>;
+export function Pagination({offset, count, change, hasNext = count >= pageSize}: {offset: number; count: number; change: (offset: number) => void; hasNext?: boolean}) {
+  return <nav className="arm2-actions" aria-label="Страницы"><button type="button" disabled={offset === 0} onClick={() => change(Math.max(0, offset - pageSize))}>Предыдущая страница</button><span>Страница {offset / pageSize + 1}</span><button type="button" disabled={!hasNext} onClick={() => change(offset + pageSize)}>Следующая страница</button></nav>;
 }
 const Disabled = createContext(false);
 export function Field({field, value, change, options, label, required = false}: {field: string; value: Scalar | undefined; change: (value: Scalar) => void; options?: {value: string; label: string; disabled?: boolean}[]; label?: string; required?: boolean}) {

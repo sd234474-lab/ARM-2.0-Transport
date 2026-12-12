@@ -4,8 +4,11 @@ import io
 import uuid
 import zipfile
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
+from PIL import ImageDraw
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from test_arm2_document_api import api as api
 from test_arm2_document_file_api import accept, bundle, pdf, png, stage
@@ -85,13 +88,77 @@ def letter(c, vehicles, **extra):
     return body, c.post("/api/arm2/approvals/letter", json=body)
 
 
-def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa):
+def test_letter_repeats_table_heading_and_preserves_every_row(tmp_path, monkeypatch):
+    from app.arm2.approval_letter import render_letter
+
+    original_text = ImageDraw.ImageDraw.text
+    printed = {}
+
+    def draw(drawer, position, contents, *args, **kwargs):
+        printed.setdefault(drawer, []).append(contents)
+        return original_text(drawer, position, contents, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", draw)
+    rows = [
+        {"type": "Самосвал", "model": "ДлиннаяМаркаБезПробелов" * 2, "plate_number": f"М{i:03}АА186", "volume_m3": 25.5}
+        for i in range(100)
+    ]
+    path = tmp_path / "letter.pdf"
+    render_letter(path, ["58", "60"], rows, layout={"signature": "Тестовый подписант"}, attachment_count=100)
+    tables = [page for page in printed.values() if any(text.startswith("М") and text.endswith("АА186") for text in page)]
+    assert len(tables) > 1 and all("Госномер" in page and "25,5 м³" in page for page in tables)
+    assert all(sum(page.count(row["plate_number"]) for page in tables) == 1 for row in rows)
+    assert sum(page.count("Тестовый подписант") for page in printed.values()) == 1
+    assert path.read_bytes().startswith(b"%PDF-")
+
+
+def test_letter_sender_preserves_pasted_text_and_reports_specific_validation():
+    from app.arm2.approval_routes import LetterLayout
+
+    layout = LetterLayout(sender="Имя\tорганизации\r\nАдрес\vИНН\r\nЯчейка\aКПП\fТелефон")
+    assert layout.sender == "Имя организации\nАдрес\nИНН\nЯчейка\nКПП\nТелефон"
+    with pytest.raises(ValidationError) as error:
+        LetterLayout(sender="ИНН\0 1234")
+    assert error.value.errors()[0]["type"] == "letter_text_control"
+    with pytest.raises(ValidationError) as error:
+        LetterLayout(sender="\n".join(["Строка"] * 33))
+    assert error.value.errors()[0]["type"] == "letter_text_lines"
+    assert error.value.errors()[0]["ctx"] == {"max_lines": 32}
+
+
+def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa, monkeypatch):
     c, db, user, parents, kind, fake = qa
     vehicles = prepare(qa)
-    body, response = letter(c, vehicles)
+    original_text = ImageDraw.ImageDraw.text
+    printed = []
+
+    def draw(drawer, position, contents, *args, **kwargs):
+        printed.append(contents)
+        return original_text(drawer, position, contents, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", draw)
+    body, response = letter(c, vehicles, layout={
+        "sender": "Тестовый\tотправитель\r\nРеквизиты отправителя\v"
+                  + "\r\n".join(f"Строка {index}" for index in range(1, 13)),
+        "recipient": "Тестовый заказчик",
+        "date": "2026-12-07",
+        "number": "112",
+        "subject": "Согласование самосвалов",
+        "body": "Просим согласовать машины по справкам.",
+        "signature": "Руководитель тестовой организации",
+    })
     result = ok(response, 201)
     request_id = result["request_id"]
+    assert {
+        "Тестовый отправитель", "Реквизиты отправителя", "Строка 12", "Тестовый заказчик",
+        "№ 112 от 07.12.2026", "Согласование самосвалов",
+        "Контракты № К-001 и № К-002", "Просим согласовать машины по справкам.", "Руководитель тестовой организации",
+        "Тип ТС", "Тарировка", "Госномер", "25 м³", "Е679РН186", "Транспорт тест",
+    } <= set(printed)
+    assert not any(first[0] in line for first in vehicles for line in printed)
     assert ok(c.post("/api/arm2/approvals/letter", json=body), 201) == result
+    altered = {**body, "layout": {**body["layout"], "body": "Другой текст для этого же ключа."}}
+    assert c.post("/api/arm2/approvals/letter", json=altered).status_code == 409
     request = ok(c.get("/api/arm2/approvals/" + request_id))
     assert {file["id"] for file in request["files"]} == {
         request["letter_file_id"],
@@ -99,15 +166,26 @@ def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa):
     }
     assert all(not {"storage_ref", "token", "process_id"} & set(file) for file in request["files"])
     assert [request["contract_number_1"], request["contract_number_2"]] == ["К-001", "К-002"]
+    assert request["letter_reference"] == {"number": "112", "date": "2026-12-07"}
     assert len(request["decisions"]) == 2
     assert all(d["state"] == "PENDING" for d in request["decisions"])
-    package = c.get(f"/api/arm2/approvals/{request_id}/files/{request['package_file_id']}/download")
+    file_path = f"/api/arm2/approvals/{request_id}/files"
+    package_url = f"{file_path}/{request['package_file_id']}/download"
+    letter_url = f"{file_path}/{request['letter_file_id']}"
+    package = c.get(package_url)
     assert package.status_code == 200
+    expected_stem = "Письмо 112 от 07.12.2026"
+    assert expected_stem + ".zip" in unquote(package.headers["content-disposition"])
+    assert expected_stem + ".pdf" in unquote(c.get(letter_url + "/preview").headers["content-disposition"])
+    assert c.get(package_url, params={"for_dispatch": True}).content == package.content
     with zipfile.ZipFile(io.BytesIO(package.content)) as archive:
         assert len(archive.namelist()) == 4  # letter, two originals, traceable manifest
         assert "manifest.json" in archive.namelist()
-        generated = archive.read(next(n for n in archive.namelist() if "Согласование" in n))
+        generated = archive.read(expected_stem + ".pdf")
         assert generated.startswith(b"%PDF-") and b"%%EOF" in generated[-1024:]
+        response = c.get(letter_url + "/download")
+        assert expected_stem + ".pdf" in unquote(response.headers["content-disposition"])
+        assert response.content == generated
     response_file = png()
     stage_id = str(uuid.uuid4())
     endpoint = f"/api/arm2/approvals/{request_id}"
@@ -120,6 +198,7 @@ def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa):
         "command_id": str(uuid.uuid4()),
         "expected_version": request["version"],
         "stage_id": stage_id,
+        "reference": {"number": "вх-34", "date": "2026-12-08"},
         "decisions": [
             {
                 "vehicle_id": d["vehicle_id"],
@@ -134,6 +213,7 @@ def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa):
     request = ok(c.get(endpoint))
     assert [d["state"] for d in request["decisions"]] == ["APPROVED", "REJECTED"]
     assert len(request["response_file_ids"]) == 1
+    assert request["response_references"] == {request["response_file_ids"][0]: command["reference"]}
     original = c.get(endpoint + f"/files/{request['response_file_ids'][0]}/download")
     assert original.content == response_file
     assert "no-store" in original.headers["cache-control"]
@@ -144,6 +224,58 @@ def test_one_letter_two_numbers_response_roundtrip_and_idempotency(qa):
         db.scalar(select(func.count()).select_from(DocumentFile).where(DocumentFile.process_id == request_id))
         == 3
     )
+
+
+def test_correspondence_backfills_older_answers_without_replacing_evidence_or_decisions(qa):
+    c, _, *_ = qa
+    vehicles = prepare(qa)
+    _, created = letter(c, vehicles)
+    path = "/api/arm2/approvals/" + ok(created, 201)["request_id"]
+    row = ok(c.get(path))
+    assert row["letter_reference"] == row["response_references"] == {}
+    package_url = f"{path}/files/{row['package_file_id']}/download"
+    package_before = c.get(package_url).content
+    internal_name = next(file["stored_name"] for file in row["files"] if file["id"] == row["letter_file_id"])
+
+    def register(version, number, date, file_id=None):
+        return c.patch(path + "/correspondence", json={
+            "expected_version": version, "command_id": str(uuid.uuid4()),
+            "reference": {"number": number, "date": date}, "response_file_id": file_id,
+        })
+
+    ok(register(row["version"], "Исх/12", "2026-12-01"))
+    row = ok(c.get(path))
+    assert row["letter_reference"] == {"number": "Исх/12", "date": "2026-12-01"}
+    renamed = c.get(package_url, params={"for_dispatch": True})
+    assert c.get(package_url).content == package_before
+    assert "Письмо Исх_12 от 01.12.2026.zip" in unquote(renamed.headers["content-disposition"])
+    with zipfile.ZipFile(io.BytesIO(package_before)) as original, zipfile.ZipFile(io.BytesIO(renamed.content)) as copied:
+        expected = "Письмо Исх_12 от 01.12.2026.pdf"
+        assert set(copied.namelist()) == (set(original.namelist()) - {internal_name}) | {expected}
+        assert all(copied.read(expected if name == internal_name else name) == original.read(name)
+                   for name in original.namelist())
+    for decision, data in zip(row["decisions"], [png(), pdf("second letter")], strict=True):
+        stage_id = str(uuid.uuid4())
+        name = "reply.png" if data.startswith(b"\x89PNG") else "reply.pdf"
+        ok(c.put(f"{path}/response-stages/{stage_id}?name={name}", content=data))
+        ok(c.post(path + "/response", json={
+            "expected_version": row["version"], "command_id": str(uuid.uuid4()), "stage_id": stage_id,
+            "decisions": [{"vehicle_id": decision["vehicle_id"], "expected_version": 1, "state": "APPROVED"}],
+        }))
+        row = ok(c.get(path))
+    decisions = row["decisions"]
+    first, second = [decision["response_file_id"] for decision in decisions]
+    assert first != second and row["response_references"] == {}
+    version = ok(register(row["version"], "Вх-15", "2026-12-02", first))["version"]
+    assert register(version, "Вх-16", "2026-12-03", row["letter_file_id"]).status_code == 404
+    assert register(version, "Другое письмо", "2026-12-02", first).status_code == 409
+    ok(register(version, "Вх-16", "2026-12-03", second))
+    final = ok(c.get(path))
+    assert final["decisions"] == decisions
+    assert final["response_references"] == {
+        first: {"number": "Вх-15", "date": "2026-12-02"},
+        second: {"number": "Вх-16", "date": "2026-12-03"},
+    }
 
 
 def test_confirmation_readonly_noop_stale_and_two_documents(qa):
@@ -607,3 +739,64 @@ def test_candidates_follow_shared_100_row_pagination_without_gaps(qa):
     second_ids = {row["vehicle_id"] for row in second}
     assert not first_ids & second_ids and len(first_ids | second_ids) == 106
     assert all(not row["letter_eligible"] and row["reasons"] for row in [*first, *second])
+    by_name = ok(c.get("/api/arm2/approvals/candidates/search", params={
+        "q": "Synthetic candidate 104", "customer": "NOT_APPROVED", "wialon": "missing", "limit": 1,
+    }))
+    assert by_name["matched"] == 1
+    assert [row["vehicle_id"] for row in by_name["items"]] == ["VEH-910104"]
+
+
+def test_candidate_filters_use_catalog_fields_and_latest_effective_customer_state(qa):
+    c, db, _, parents, kind, _ = qa
+    first, second = prepare(qa)
+    _, completed = letter(c, [first])
+    request_id = ok(completed, 201)["request_id"]
+    path = "/api/arm2/approvals/" + request_id
+    request = ok(c.get(path))
+    stage_id = str(uuid.uuid4())
+    ok(c.put(f"{path}/response-stages/{stage_id}?name=answer.png", content=png()))
+    ok(c.post(path + "/response", json={
+        "command_id": str(uuid.uuid4()), "expected_version": request["version"], "stage_id": stage_id,
+        "decisions": [{"vehicle_id": first[0], "expected_version": 1, "state": "APPROVED"}],
+    }))
+    _, pending = letter(c, [first, second])
+    pending_id = ok(pending, 201)["request_id"]
+    from app.arm2.vehicle_models import Vehicle
+
+    vehicle = db.get(Vehicle, first[0], populate_existing=True)
+    vehicle.owner_cp_id = parents["cp"]
+    vehicle.wialon_unit_id = "1234"
+    db.commit()
+    endpoint = "/api/arm2/approvals/candidates/search"
+    filters = {"type_id": vehicle.type_id, "state": "Действующая"}
+    approved = ok(c.get(endpoint, params={
+        **filters, "wialon": "present", "owner_kind": "CP", "owner_id": parents["cp"],
+        "customer": "APPROVED", "q": "E 679 PH 186",
+    }))
+    assert approved["matched"] == 1
+    row, = approved["items"]
+    assert row["vehicle_id"] == first[0]
+    assert row["customer"]["request_id"] == request_id
+    assert row["document"] == {"id": first[1].rsplit("/", 1)[-1], "label": "Тарировка"}
+    assert row["letter_eligible"] and row["volume_m3"] == 25
+    remaining = ok(c.get(endpoint, params={
+        **filters, "owner_kind": "NONE", "wialon": "missing", "customer": "NOT_APPROVED",
+    }))
+    row, = remaining["items"]
+    assert row["vehicle_id"] == second[0]
+    assert row["customer"]["state"] == "PENDING" and row["customer"]["request_id"] == pending_id
+    assert ok(c.get(endpoint, params={**filters, "customer": "NO_DECISION"}))["matched"] == 0
+    catalog = "/api/arm2/vehicles/search"
+    assert [(row["id"], row["customer_state"]) for row in ok(c.get(catalog, params={
+        **filters, "customer": "APPROVED",
+    }))["items"]] == [(first[0], "APPROVED")]
+    assert [(row["id"], row["customer_state"]) for row in ok(c.get(catalog, params={
+        **filters, "customer": "NOT_APPROVED",
+    }))["items"]] == [(second[0], "PENDING")]
+
+    other_path = f"/api/arm2/veh/{parents['veh']}/documents"
+    other = ok(c.post(other_path, json={"name": "Паспорт машины", "kind_ref": kind}), 201)
+    other_path += "/" + other["id"]
+    ok(accept(c, other_path, other["version"], [stage(c, other_path, pdf("other evidence"))]))
+    row, = [item for item in ok(c.get(endpoint))["items"] if item["vehicle_id"] == parents["veh"]]
+    assert row["document"]["id"] == other["id"] and not row["letter_eligible"]

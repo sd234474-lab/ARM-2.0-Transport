@@ -67,7 +67,7 @@ OLE_SIGNATURE = b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'
 APPLY_OPERATION = 'QUESTIONNAIRE_APPLY'
 
 
-class QuestionnaireDiskUnavailable(files.StorageUnavailable):
+class QuestionnaireStorageUnavailable(files.StorageUnavailable):
     """The selected domain set was not committed because permanent storage failed."""
 
 
@@ -530,7 +530,7 @@ def prepare_files(db, user, draft, comparison, docs, command_id, signature):
             try:
                 root = files.document_root()
             except files.StorageUnavailable as error:
-                raise QuestionnaireDiskUnavailable(str(error)) from None
+                raise QuestionnaireStorageUnavailable(str(error)) from None
             item = {'id': file_id, 'original_upload_name': files.original_name(stage.name.rsplit('/', 1)[-1]),
                 'stored_name': name, 'storage_ref': '/'.join([root, 'questionnaires', draft.id, command_id, file_id, name]),
                 'size': stage.size, 'sha256': stage.sha256, 'media_type': stage.media_type,
@@ -593,24 +593,23 @@ def apply(db, principal, identifier, command_id, revision, preview_id, session_h
         if groups:
             if any(not item['storage_ref'].startswith(files.document_root() + '/')
                    for group in groups for item in group['files']):
-                raise QuestionnaireDiskUnavailable('Оригинал находится вне защищённого корня документов')
+                raise QuestionnaireStorageUnavailable('Оригинал находится вне защищённого корня документов')
             verify_questionnaire_staging(db, draft, comparison)
         originals = [item for group in groups for item in group['files']]
         if progress and originals:
             progress('TRANSFERRING', 0, len(originals))
         for index, item in enumerate(originals, 1):
-            if not files.verify_remote(type('Metadata', (), item)):
+            original = type('Metadata', (), item)
+            if not files.verify_remote(original):
                 if item['existing']:
-                    raise QuestionnaireDiskUnavailable('Текущий оригинал недоступен в хранилище документов')
+                    raise QuestionnaireStorageUnavailable('Текущий оригинал недоступен в хранилище документов')
                 stage = db.get(QuestionnaireUpload, item['upload_id'])
                 path = files.verified_stage(stage)
                 db.commit()
                 try:
-                    files.storage().upload(path, item['storage_ref'], item['sha256'])
-                except Exception:
-                    raise QuestionnaireDiskUnavailable('Яндекс.Диск не подтвердил загрузку файла') from None
-                if not files.verify_remote(type('Metadata', (), item)):
-                    raise QuestionnaireDiskUnavailable('Яндекс.Диск не подтвердил целостность загруженного файла')
+                    files.upload_original(original, path)
+                except files.StorageUnavailable as error:
+                    raise QuestionnaireStorageUnavailable(str(error)) from None
                 stage = db.get(QuestionnaireUpload, item['upload_id'])
                 stage.state = 'UPLOADED'
                 db.commit()  # Private uploaded ledger, not accepted FILE/DOCUMENT.
@@ -710,7 +709,7 @@ def apply(db, principal, identifier, command_id, revision, preview_id, session_h
                 try:
                     published = publish_prepared_revision_in_transaction(db, {**group, 'parent_id': parent_id}, user, context)
                 except files.StorageUnavailable:
-                    raise QuestionnaireDiskUnavailable('Яндекс.Диск не подтвердил целостность файла перед сохранением') from None
+                    raise QuestionnaireStorageUnavailable('Хранилище не подтвердило целостность файла перед сохранением') from None
                 outcomes.append({'kind': 'DOCUMENT', **published})
                 group_key = questionnaire_document_key(group)
                 published_documents[group_key] = published['document_id']

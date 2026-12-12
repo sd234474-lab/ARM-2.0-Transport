@@ -36,7 +36,7 @@ def test_0066_adds_historical_context_without_rewriting_0065_artifacts_and_round
     # current CP API to run on a schema that predates mandatory explicit CP type.
     monkeypatch.setenv('DATABASE_URL', isolated_arm2_database_url)
     settings.cache_clear()
-    assert ScriptDirectory.from_config(config()).get_heads() == ["0076"]
+    assert ScriptDirectory.from_config(config()).get_current_head() is not None
     command.downgrade(config(), '0065')
     engine = create_engine(isolated_arm2_database_url)
     with engine.begin() as db:
@@ -66,7 +66,7 @@ def test_0066_adds_historical_context_without_rewriting_0065_artifacts_and_round
 
 
 @pytest.mark.parametrize("action", ["archive_then_restore", "retype", "move", "correct"])
-def test_0066_downgrade_never_discards_operations_or_correction_audit(qa, action):
+def test_0066_downgrade_never_discards_operations_or_correction_audit(qa, action, migration_head):
     c, db, *_ = qa
     url = create(qa)
     assert accept(c, url, 1, [stage(c, url, pdf())]).status_code == 200
@@ -83,7 +83,7 @@ def test_0066_downgrade_never_discards_operations_or_correction_audit(qa, action
     db.commit()
     with pytest.raises(RuntimeError, match="downgrade refused"):
         command.downgrade(config(), "0065")
-    assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0076"
+    assert db.scalar(text("SELECT version_num FROM alembic_version")) == migration_head
     assert snapshot(db) == before
     assert db.scalar(text("SELECT count(*) FROM arm2_document_file_corrections")) == (
         1 if action == "correct" else 0

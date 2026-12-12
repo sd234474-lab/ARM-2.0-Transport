@@ -2,6 +2,8 @@ import { ApiError } from '../api';
 import type { Kind, RecordData, Scalar } from './api';
 
 export const labels: Record<string, string> = {
+  symbol: 'Обозначение', factor: 'Коэффициент к базовой единице', group_id: 'Группа', base_unit_id: 'Базовая единица',
+  group_name: 'Наименование группы', is_base: 'Базовая единица',
   type: 'Тип контрагента', current_revision_id: 'Текущая редакция комплекта', file_naming_template: 'Шаблон имени файла',
   plate_category: 'Тип государственного номера',
   kind_ref: 'Тип документа', parent_type: 'Тип родителя', parent_id: 'Родитель', description: 'Описание', archive_state: 'Архивность', display_state: 'Состояние документа',
@@ -9,6 +11,15 @@ export const labels: Record<string, string> = {
   name: 'Рабочее имя', full_name: 'Полное наименование', short_name: 'Краткое наименование', inn: 'ИНН', kpp: 'КПП', ogrn: 'ОГРН / ОГРНИП', legal_form: 'Организационно-правовая форма', legal_address: 'Юридический адрес', postal_address: 'Почтовый адрес', phone: 'Официальный телефон', email: 'Официальный email', bank_name: 'Банк', bik: 'БИК', settlement_account: 'Расчётный счёт', correspondent_account: 'Корреспондентский счёт', primary_signer_id: 'Основной подписант',
   requires_sts: 'СТС', requires_calibration: 'Тарировка', requires_wialon: 'Wialon', plate_number: 'Государственный номер', type_id: 'Тип техники', accounting_state: 'Состояние учёта', model: 'Модель', wialon_unit_id: 'Идентификатор машины Wialon', owner_cp_id: 'Владелец — контрагент', owner_org_id: 'Владелец — собственная организация',
   position: 'Должность', authority_basis: 'Основание полномочий', state: 'Состояние', last_name: 'Фамилия', first_name: 'Имя', middle_name: 'Отчество', user_id: 'Связанная учётная запись', version: 'Версия', status: 'Состояние описания',
+  letter_reference: 'Реквизиты исходящего письма', response_references: 'Реквизиты ответов заказчика',
+};
+export const approvalDecisionLabel = (state: unknown): string => {
+  switch (state) {
+    case 'APPROVED': return 'Согласовано';
+    case 'REJECTED': return 'Отклонено';
+    case 'PENDING': return 'Ожидает ответа';
+    default: return 'Нет решения';
+  }
 };
 export const requirements = ['requires_sts', 'requires_calibration', 'requires_wialon'];
 export const partyFields = ['name', 'full_name', 'legal_address', 'postal_address', 'legal_form', 'short_name', 'inn', 'kpp', 'ogrn', 'phone', 'email', 'bank_name', 'bik', 'settlement_account', 'correspondent_account'];
@@ -61,9 +72,26 @@ export function errorText(error: unknown): string {
   return (messages[error.status] || 'Не удалось выполнить запрос.') + detail;
 }
 
+const letterFieldLabels: Record<string, string> = {
+  sender: 'Шапка отправителя', recipient: 'Адресат', number: 'Номер письма', date: 'Дата письма',
+  subject: 'Тема письма', body: 'Текст письма', signature: 'Подписант',
+};
+
 function validationText(detail: unknown): string {
   if (Array.isArray(detail)) return detail.map(item => {
-    const field = Array.isArray(item.loc) ? item.loc.at(-1) : '';
+    const loc = Array.isArray(item?.loc) ? item.loc : [];
+    const field = loc.at(-1) ?? '';
+    const label = loc.at(-2) === 'layout' ? letterFieldLabels[field] : undefined;
+    if (label) {
+      if (item.type === 'letter_text_control') return `${label}: удалите непечатаемые символы или вставьте текст без форматирования.`;
+      if (item.type === 'letter_text_lines' && Number.isSafeInteger(item.ctx?.max_lines)) {
+        return item.ctx.max_lines === 1 ? `${label}: введите значение в одну строку.` : `${label}: не более ${item.ctx.max_lines} строк.`;
+      }
+      if (item.type === 'string_too_long' && Number.isSafeInteger(item.ctx?.max_length)) return `${label}: не более ${item.ctx.max_length} символов.`;
+      if (item.type === 'string_too_short') return `${label}: заполните поле.`;
+      if (field === 'date') return `${label}: укажите действительную дату.`;
+      return `${label}: проверьте формат и заполнение.`;
+    }
     return `${labels[field] || field || 'Поле'}: проверьте формат и заполнение`;
   }).join('; ');
   if (typeof detail !== 'string') return 'Проверьте формат и заполнение реквизитов.';

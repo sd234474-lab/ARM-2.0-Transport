@@ -64,7 +64,27 @@ export const questionnaireApi = {
   cleanupCandidates:()=>api<{id:string;filename:string;status:string}[]>('/arm2/questionnaires/cleanup'),
   cleanup:(id:string)=>api<{pending:number}>('/arm2/questionnaires/'+id+'/cleanup','POST',{}),
 };
-export type ObjectType = Kind | 'CPREP' | 'ORGREP' | 'DOC-KIND' | 'DOCUMENT' | 'APPROVAL' | 'APPROVAL-ITEM';
+export type ObjectType = Kind | 'CPREP' | 'ORGREP' | 'DOC-KIND' | 'DOCUMENT' | 'APPROVAL' | 'APPROVAL-ITEM' | 'UNIT' | 'UNIT-GRP';
+
+export const unitsPath = '/arm2/units';
+export const unitGroups = '/arm2/unit-groups';
+export interface MeasurementUnit extends RecordData {
+  id: string;
+  name: string;
+  version: number;
+  symbol: string;
+  group_id: string;
+  group_name: string;
+  factor: string;
+  is_base: boolean;
+}
+export interface MeasurementGroup {
+  id: string;
+  name: string;
+  version: number;
+  base_unit_id: string;
+  units: MeasurementUnit[];
+}
 export interface DocumentRecord extends RecordData {parent_type: DocumentParent; parent_id: string; kind_ref: string; kind_name: string; description: string | null; archive_state: 'Неархивный' | 'Архивный'; display_state: 'Не загружен' | 'Доступен' | 'Файл недоступен' | 'Архивный'}
 export type DocumentListRecord = Pick<DocumentRecord, 'id' | 'kind_name' | 'name' | 'display_state'> & {
   calibration_m3?: number | null;

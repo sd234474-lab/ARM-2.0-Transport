@@ -1,6 +1,7 @@
 """One request for two header numbers; immutable characteristic/evidence snapshots."""
 
 from datetime import datetime
+from typing import Literal
 
 from sqlalchemy import (
     CheckConstraint,
@@ -13,11 +14,15 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     func,
+    select,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
+
+CustomerFilter = Literal["NOT_APPROVED", "NO_DECISION", "PENDING", "APPROVED", "REJECTED"]
 
 
 class ApprovalRequest(Base):
@@ -46,6 +51,8 @@ class ApprovalRequest(Base):
         )
     )
     response_file_ids: Mapped[list] = mapped_column(JSONB)
+    letter_reference: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
+    response_references: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     last_response_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     author_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
@@ -75,6 +82,10 @@ class ApprovalRequest(Base):
         CheckConstraint(
             "jsonb_typeof(vehicles_snapshot)='array' AND jsonb_array_length(vehicles_snapshot) BETWEEN 1 AND 100 AND jsonb_typeof(response_file_ids)='array'",
             name="ck_arm2_approval_snapshot",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(letter_reference) = 'object' AND jsonb_typeof(response_references) = 'object'",
+            name="ck_arm2_approval_correspondence",
         ),
     )
 
@@ -131,4 +142,23 @@ class ApprovalAttempt(Base):
             "id ~ '^[0-9a-f-]{36}$' AND action IN ('calibration','letter','response-stage','response') AND fingerprint ~ '^[0-9a-f]{64}$'",
             name="ck_arm2_approval_attempt",
         ),
+    )
+
+
+def current_customer_decision(vehicle, *columns):
+    return (
+        select(*columns)
+        .join(ApprovalRequest, ApprovalRequest.id == ApprovalDecision.request_id)
+        .where(
+            ApprovalDecision.vehicle_id == vehicle.id,
+            ApprovalDecision.plate_number == vehicle.plate_number,
+            ApprovalDecision.volume_m3 == vehicle.calibration_m3,
+        )
+        .order_by(
+            (ApprovalDecision.state == "PENDING").asc(),
+            ApprovalDecision.decided_at.desc().nullslast(),
+            ApprovalRequest.created_at.desc(),
+            ApprovalDecision.id.desc(),
+        )
+        .limit(1)
     )

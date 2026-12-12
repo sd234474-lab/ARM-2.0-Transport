@@ -1,4 +1,6 @@
 import os
+from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -23,6 +25,17 @@ def test_config(monkeypatch, tmp_path):
 
 
 @pytest.fixture(scope="session")
+def migration_head():
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    heads = ScriptDirectory.from_config(config).get_heads()
+    assert len(heads) == 1, heads
+    return heads[0]
+
+
+@pytest.fixture(scope="session")
 def database_url():
     url = os.getenv("TEST_DATABASE_URL")
     if not url:
@@ -42,7 +55,7 @@ def database_url():
     with admin_engine.begin() as connection:
         connection.execute(text("DROP SCHEMA public CASCADE"))
         connection.execute(text("CREATE SCHEMA public"))
-    config = Config(str(__import__("pathlib").Path(__file__).parents[1] / "alembic.ini"))
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     command.upgrade(config, "head")
     admin_engine.dispose()
     yield url
@@ -53,9 +66,8 @@ def database_url():
     settings.cache_clear()
 
 
-@pytest.fixture
-def isolated_arm2_database_url(request):
-    from pathlib import Path
+@contextmanager
+def _isolated_arm2_database_at(revision):
     from re import fullmatch
     from uuid import uuid4
 
@@ -98,7 +110,7 @@ def isolated_arm2_database_url(request):
         settings.cache_clear()
         try:
             config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
-            command.upgrade(config, getattr(request, "param", "head"))
+            command.upgrade(config, revision)
         finally:
             if previous is None:
                 os.environ.pop("DATABASE_URL", None)
@@ -128,6 +140,17 @@ def isolated_arm2_database_url(request):
                         )
             finally:
                 cleanup_engine.dispose()
+
+
+@pytest.fixture
+def isolated_arm2_database_url(request):
+    with _isolated_arm2_database_at(getattr(request, "param", "head")) as url:
+        yield url
+
+
+@pytest.fixture
+def isolated_arm2_database_at():
+    return _isolated_arm2_database_at
 
 
 @pytest.fixture

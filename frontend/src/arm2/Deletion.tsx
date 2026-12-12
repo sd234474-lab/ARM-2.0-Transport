@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, Fragment, useContext, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, ApiError } from '../api';
 import type { ObjectType } from './api';
@@ -11,8 +11,10 @@ const endpoint = '/arm2/deletion';
 type ObjectKey = {object_type: ObjectType; object_id: string};
 type Mark = ObjectKey & {name: string; path: string; mark: string | null; version: number};
 type Dependency = {target_id: string; purpose: 'ACTIVE_DOMAIN' | 'OPEN_OPERATION' | 'HISTORY' | 'OWNED' | 'UNKNOWN';
-  object_id?: string; name?: string; path?: string; at?: string; blocking: boolean; reason: string; selectable?: Mark};
+  object_type?: string; object_id?: string; name?: string; path?: string; at?: string;
+  blocking: boolean; reason: string; selectable?: Mark};
 type Preview = {id: string; objects: Record<string, Mark>; dependencies: Dependency[]; can_execute: boolean};
+type CheckedSet = {result: Preview; fresh: boolean};
 type Cleanup = {object_id: string; state: string; failure?: {message: string}};
 type Receipt = {id: string; state: 'CHECKED' | 'COMPLETED' | 'FILES_PENDING' | 'FILES_BLOCKED' | 'RESTRICTED'; executed_at: string; objects: Mark[]; cleanup: Cleanup[]; can_retry: boolean};
 type Page<T> = {items: T[]; has_more: boolean};
@@ -52,18 +54,77 @@ function MarkControl({kind, id, version}: {kind: string; id: string; version: nu
   </span>;
 }
 
-export function DeletionNavigation() {
-  const can = useContext(DeletionPermissions);
-  return can('arm2_delete_mark') ? <div className="arm2-actions"><Link to="/arm2/deletion">Удаление объектов</Link></div> : null;
-}
-
 const keyOf = (object: ObjectKey) => `${object.object_type}:${object.object_id}`;
 const labelOf = (row: Mark) => row.name === row.object_id ? row.object_id : `${row.name} · ${row.object_id}`;
-const groups: {label: string; filter: (item: Dependency) => boolean}[] = [
-  {label: 'Блокирующие связи', filter: item => item.blocking},
-  {label: 'История сохраняется', filter: item => !item.blocking && item.purpose === 'HISTORY'},
-  {label: 'Обрабатываются в составе набора', filter: item => !item.blocking && item.purpose !== 'HISTORY'},
-];
+const batchLimit = 100;
+const objectTypes: Record<string, string> = {
+  UNIT: 'Единица измерения', 'UNIT-GRP': 'Группа единиц',
+  VEH: 'Машина', TYPE: 'Тип техники', CP: 'Контрагент', ORG: 'Организация', CPREP: 'Представитель контрагента',
+  ORGREP: 'Представитель организации', 'DOC-KIND': 'Тип документа', DOCUMENT: 'Документ',
+  APPROVAL: 'Согласование', 'APPROVAL-ITEM': 'Решение по машине',
+};
+
+type Blocker = {anchor: string; item: Dependency; targets: string[]};
+
+function reviewRows(dependencies: Dependency[], selection: Mark[]) {
+  const targets = new Set(selection.map(row => row.object_id));
+  const grouped = new Map<string, Blocker>();
+  const details = new Map<string, Dependency[]>();
+  for (const [index, item] of dependencies.entries()) {
+    if (!targets.has(item.target_id)) continue;
+    if (!item.blocking) {
+      const current = details.get(item.target_id) ?? [];
+      current.push(item);
+      details.set(item.target_id, current);
+      continue;
+    }
+    const identity = item.selectable ? keyOf(item.selectable)
+      : item.object_id ? `${item.object_type ?? item.purpose}:${item.object_id}` : `dependency:${index}`;
+    const blocker = grouped.get(identity) ?? {anchor: `deletion-blocker-${index}`, item, targets: []};
+    if (!blocker.targets.includes(item.target_id)) blocker.targets.push(item.target_id);
+    if (item.selectable && !blocker.item.selectable) blocker.item = item;
+    grouped.set(identity, blocker);
+  }
+  return {blockers: [...grouped.values()], details};
+}
+
+const dependencyName = (item: Dependency) => item.name ?? item.selectable?.name ?? item.object_id ?? 'Связанный объект';
+
+function DependencyLink({item}: {item: Dependency}) {
+  const path = item.path ?? item.selectable?.path;
+  return path ? <Link to={path} target="_blank" rel="noopener noreferrer" className="arm2-deletion-link">
+    {dependencyName(item)}</Link> : <>{dependencyName(item)}</>;
+}
+
+function blockerReason(item: Dependency) {
+  if (item.object_type === 'APPROVAL') return 'Связь с выпущенным согласованием. Проверьте состав письма перед выбором.';
+  if (item.object_type === 'APPROVAL-ITEM') return 'Решение по машине удаляется вместе с согласованием.';
+  return item.reason;
+}
+
+function DeletionDetails({items}: {items: Dependency[]}) {
+  if (!items.length) return null;
+  const history = items.filter(item => item.purpose === 'HISTORY');
+  const related = items.filter(item => item.purpose !== 'HISTORY');
+  const groups = [
+    {label: 'История сохраняется', items: history, showReason: false},
+    {label: 'Обрабатываются в составе набора', items: related, showReason: true},
+  ];
+  return <details className="arm2-deletion-details">
+    <summary>{[
+      history.length && `История сохранится · ${history.length}`,
+      related.length && `Обрабатывается с набором · ${related.length}`,
+    ].filter(Boolean).join(' / ')}</summary>
+    {groups.map(group => !!group.items.length && <section key={group.label}>
+      <strong>{group.label}</strong>
+      <ul aria-label={group.label}>
+        {group.items.map((item, index) => <li key={index}><DependencyLink item={item}/>
+          {item.at && <> · <time dateTime={item.at}>{new Date(item.at).toLocaleString('ru-RU')}</time></>}
+          {group.showReason && <> · {item.reason}</>}</li>)}
+      </ul>
+    </section>)}
+  </details>;
+}
 const states = {
   CHECKED: 'Набор проверен',
   RESTRICTED: 'Текущие права ограничивают доступ к составу набора',
@@ -77,29 +138,43 @@ export default function Deletion() {
   const [offset, setOffset] = useState(0);
   const [journalOffset, setJournalOffset] = useState(0);
   const [selected, setSelected] = useState<Record<string, Mark>>({});
-  const [preview, setPreview] = useState<Preview>();
+  const [checked, setChecked] = useState<CheckedSet>();
   const [showReceipt, setShowReceipt] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const marks = useLoad(signal => api<Page<Mark>>(`${endpoint}/marks?offset=${offset}`, 'GET', undefined, signal), [offset]);
   const journal = useLoad(signal => api<Page<Receipt>>(`${endpoint}/batches?offset=${journalOffset}`, 'GET', undefined, signal), [journalOffset]);
   const selection = Object.values(selected);
-  const change = (row: Mark, checked: boolean) => {
-    setPreview(undefined);
+  const pageRows = marks.data?.items ?? [];
+  const rows = [...new Map([...selection, ...pageRows].map(row => [keyOf(row), row])).values()];
+  const preview = checked?.result;
+  const {blockers, details} = reviewRows(preview?.dependencies ?? [], selection);
+  const invalidate = () => setChecked(previous => previous && {...previous, fresh: false});
+  const change = (row: Mark, included: boolean) => {
+    invalidate();
     setSelected(previous => {
       const next = {...previous};
-      if (checked) next[keyOf(row)] = row;
+      if (included) next[keyOf(row)] = row;
       else delete next[keyOf(row)];
       return next;
+    });
+  };
+  const selectPage = () => {
+    invalidate();
+    setSelected(previous => {
+      const additional = pageRows.filter(row => !previous[keyOf(row)])
+        .slice(0, batchLimit - Object.keys(previous).length);
+      return {...previous, ...Object.fromEntries(additional.map(row => [keyOf(row), row]))};
     });
   };
   const check = async () => {
     setBusy(true);
     setError(null);
-    setPreview(undefined);
+    invalidate();
     try {
-      setPreview(await api<Preview>(endpoint + '/preview', 'POST',
-        {objects: selection.map(({object_id, object_type}) => ({object_id, object_type}))}));
+      const result = await api<Preview>(endpoint + '/preview', 'POST',
+        {objects: selection.map(({object_id, object_type}) => ({object_id, object_type}))});
+      setChecked({result, fresh: true});
     } catch (failure) {
       setError(failure);
     } finally {
@@ -107,10 +182,19 @@ export default function Deletion() {
     }
   };
   const add = async (row: Mark) => {
+    if (row.mark) {
+      change(row, true);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      change(row.mark ? row : await saveMark(row.object_type, row.object_id, row.version, null, true), true);
+      const marked = await saveMark(row.object_type, row.object_id, row.version, null, true);
+      setChecked(previous => previous && {...previous, result: {...previous.result,
+        dependencies: previous.result.dependencies.map(item =>
+          item.selectable && keyOf(item.selectable) === keyOf(marked) ? {...item, selectable: marked} : item),
+      }});
+      change(marked, true);
     } catch (failure) {
       setError(failure);
     } finally {
@@ -119,7 +203,7 @@ export default function Deletion() {
     }
   };
   const execute = async () => {
-    if (!preview?.can_execute || !window.confirm(`Физически удалить выбранные записи (${selection.length})?`)) return;
+    if (!checked?.fresh || !preview?.can_execute || !window.confirm(`Физически удалить выбранные записи (${selection.length})?`)) return;
     setBusy(true);
     setError(null);
     try {
@@ -135,74 +219,108 @@ export default function Deletion() {
       marks.reload();
       journal.reload();
     } finally {
-      setPreview(undefined);
+      setChecked(undefined);
       setBusy(false);
     }
   };
   return <section className="arm2-deletion">
     <CatalogHeader title="Удаление объектов">
-      <button type="button" className="arm2-create" onClick={() => void check()}
-        disabled={busy || !selection.length}>Проверить набор · {selection.length}</button>
+      {rows.length > 0 && <button type="button" onClick={selectPage}
+        disabled={busy || selection.length >= batchLimit || !pageRows.some(row => !selected[keyOf(row)])}>
+        {offset || marks.data?.has_more ? 'Выбрать все на странице' : 'Выбрать все помеченные'}
+      </button>}
+      {selection.length > 0 && <button type="button" disabled={busy} onClick={() => {
+        setSelected({}); setChecked(undefined);
+      }}>Снять выбор</button>}
+      <button type="button" className={checked?.fresh && preview?.can_execute ? undefined : 'arm2-create'}
+        onClick={() => void check()} disabled={busy || !selection.length}>
+        {checked && !checked.fresh ? 'Перепроверить набор' : 'Проверить набор'} · {selection.length}
+      </button>
+      {can('arm2_delete_execute') && checked?.fresh && preview?.can_execute &&
+        <button type="button" className="arm2-create" disabled={busy} onClick={() => void execute()}>
+          Подтвердить удаление · {selection.length}
+        </button>}
     </CatalogHeader>
     <ErrorMessage error={error}/>
     <ErrorMessage error={marks.error} retry={marks.reload}/>
     {marks.loading && <p role="status">Загружаем помеченные объекты…</p>}
-    {marks.data && (marks.data.items.length ? <div className="arm2-table"><table>
-      <thead><tr><th>Выбор</th><th>Объект</th><th>Тип</th><th>Версия</th></tr></thead>
-      <tbody>{marks.data.items.map(row => <tr key={keyOf(row)}><td><input type="checkbox"
-        aria-label={`Выбрать ${labelOf(row)}`} checked={!!selected[keyOf(row)]}
-        disabled={busy || (selection.length >= 100 && !selected[keyOf(row)])}
-        onChange={event => change(row, event.target.checked)}/></td><td><Link to={row.path}>{labelOf(row)}</Link></td>
-        <td>{row.object_type}</td><td>{row.version}</td></tr>)}</tbody>
-    </table></div> : <p>Помеченных объектов нет.</p>)}
-    {!!(offset || marks.data?.has_more) && <Pagination offset={offset} count={marks.data?.has_more ? 100 : 0} change={setOffset}/>}
-    {!!selection.length && <p>В наборе {selection.length} <button type="button" disabled={busy} onClick={() => {
-      setSelected({}); setPreview(undefined);
-    }}>Снять выбор</button></p>}
-    {preview && <section aria-label="Проверка набора">
-      <h3>Результат проверки</h3>
-      <p role="status">{preview.dependencies.some(item => item.blocking)
-        ? 'В наборе есть блокирующие связи.' : 'Блокирующих связей нет.'}</p>
-      {Object.values(preview.objects).map(object => {
-        const dependencies = preview.dependencies.filter(item => item.target_id === object.object_id);
-        return <details key={object.object_id} open={dependencies.length > 0}>
-          <summary>{labelOf(object)} · связей {dependencies.length}</summary>
-          {dependencies.length ? groups.map(group => {
-            const rows = dependencies.filter(group.filter);
-            if (!rows.length) return null;
-            return <section key={group.label} aria-label={group.label}>
-              <h4>{group.label}</h4>
-              <ul>{rows.map((item, index) => {
-                const label = item.name ?? item.object_id ?? 'Связь';
-                const available = item.selectable;
-                return <li key={index}>
-                  {item.path ? <Link to={item.path} target="_blank" rel="noopener noreferrer"
-                    className="arm2-deletion-link">{label}</Link> : label}
-                  {item.at && <> · <time dateTime={item.at}>{new Date(item.at).toLocaleString('ru-RU')}</time></>}
-                  {' · '}{item.reason}
-                  {available && can('arm2_delete_mark') && <> <button type="button"
-                    disabled={busy || selection.length >= 100} onClick={() => void add(available)}>
-                    {available.mark ? 'Добавить в набор' : 'Пометить и добавить в набор'}
-                  </button></>}
-                </li>;
-              })}</ul>
-            </section>;
-          }) : <p>Связей нет.</p>}
-        </details>;
-      })}
-      {can('arm2_delete_execute') && preview.can_execute && <button type="button" disabled={busy}
-        onClick={() => void execute()}>Подтвердить удаление</button>}
-    </section>}
+    {(selection.length > 0 || checked) && <p className="arm2-deletion-status" role="status">
+      <strong>В наборе {selection.length}{selection.length === batchLimit && ` из ${batchLimit}`}</strong>
+      {checked && <span>{!checked.fresh ? 'Состав изменён. Выберите все нужные записи и перепроверьте набор.'
+        : blockers.length ? `Зависимостей, требующих решения: ${blockers.length}`
+        : preview?.can_execute ? 'Набор можно удалить после подтверждения.' : 'Блокирующих связей нет.'}</span>}
+    </p>}
+    {rows.length ? <div className="arm2-table arm2-deletion-table"><table>
+      <thead><tr><th scope="col">Выбор</th><th scope="col">Объект</th><th scope="col">Перед удалением</th></tr></thead>
+      <tbody>{rows.map(row => {
+        const key = keyOf(row);
+        const included = !!selected[key];
+        const wasChecked = included && !!preview?.objects[row.object_id];
+        const linked = included ? blockers.filter(item => item.targets.includes(row.object_id)) : [];
+        const unresolved = linked.filter(({item}) => !item.selectable || !selected[keyOf(item.selectable)]).length;
+        const supporting = wasChecked ? details.get(row.object_id) ?? [] : [];
+        return <Fragment key={key}>
+          <tr>
+            <td><input type="checkbox" aria-label={`Выбрать ${labelOf(row)}`} checked={included}
+              disabled={busy || (selection.length >= batchLimit && !included)}
+              onChange={event => change(row, event.target.checked)}/></td>
+            <td><Link to={row.path} target="_blank" rel="noopener noreferrer">{row.name}</Link>
+              <small>{objectTypes[row.object_type]}{row.name !== row.object_id && ` · ${row.object_id}`}</small></td>
+            <td>{included && (!wasChecked ? 'Ожидает проверки' : unresolved
+              ? <strong className="arm2-deletion-blocked">Требуют решения · {unresolved}</strong>
+              : checked?.fresh ? 'Блокирующих связей нет' : 'Перепроверьте набор')}</td>
+          </tr>
+          {!!(linked.length || supporting.length) && <tr className="arm2-deletion-children"><td colSpan={3}>
+            {!!linked.length && <details open>
+              <summary>Связанные объекты</summary>
+              <ul className="arm2-deletion-blockers" aria-label={`Блокирующие связи: ${labelOf(row)}`}>
+                {linked.map(({anchor, item, targets}) => {
+                  const available = item.selectable;
+                  const inSet = !!available && !!selected[keyOf(available)];
+                  const linkedId = item.object_id ?? available?.object_id;
+                  const type = available?.object_type ?? item.object_type;
+                  const typeLabel = type && objectTypes[type];
+                  const metadata = [typeLabel, linkedId !== dependencyName(item) && linkedId].filter(Boolean).join(' · ');
+                  return targets[0] !== row.object_id
+                    ? <li key={anchor}><a href={`#${anchor}`} onClick={() => {
+                      const panel = document.getElementById(anchor)?.closest('details');
+                      if (panel) panel.open = true;
+                    }}>{dependencyName(item)}</a> · {inSet ? 'в наборе' : 'перейти к выбору'}</li>
+                    : <li key={anchor} id={anchor}>
+                      <div className="arm2-deletion-decision">
+                        <strong><DependencyLink item={item}/></strong>
+                        {available && can('arm2_delete_mark') && <label>
+                          <input type="checkbox" checked={inSet}
+                            aria-label={`Включить в набор ${labelOf(available)}`}
+                            disabled={busy || (!inSet && selection.length >= batchLimit)}
+                            onChange={event => event.target.checked ? void add(available) : change(available, false)}/>
+                          {inSet ? 'В наборе' : available.mark ? 'Включить в набор' : 'Пометить и включить'}
+                        </label>}
+                      </div>
+                      {(metadata || item.at) && <small>{metadata}{metadata && item.at && ' · '}
+                        {item.at && <time dateTime={item.at}>{new Date(item.at).toLocaleString('ru-RU')}</time>}</small>}
+                      <small>{blockerReason(item)}</small>
+                      {targets.length > 1 && <small>Также мешает: {targets.slice(1).map(id => preview?.objects[id]?.name ?? id).join(', ')}</small>}
+                    </li>;
+                })}
+              </ul>
+            </details>}
+            <DeletionDetails items={supporting}/>
+          </td></tr>}
+        </Fragment>;
+      })}</tbody>
+    </table></div> : marks.data && <p>Помеченных объектов нет.</p>}
+    {!!(offset || marks.data?.has_more) && <Pagination offset={offset} count={marks.data?.has_more ? batchLimit : 0} change={setOffset}/>}
     {showReceipt && <DeletionReceipt key={showReceipt} id={showReceipt} close={() => setShowReceipt(undefined)}/>}
-    <h3>Журнал удаления</h3>
-    <ErrorMessage error={journal.error} retry={journal.reload}/>
-    {journal.data && (journal.data.items.length ? <ul>{journal.data.items.map(item => <li key={item.id}>
-      <button type="button" onClick={() => setShowReceipt(item.id)}>
-        {new Date(item.executed_at).toLocaleString('ru-RU')} · {item.objects.length}
-      </button>
-    </li>)}</ul> : <p>Удалённых наборов пока нет.</p>)}
-    {!!(journalOffset || journal.data?.has_more) && <Pagination offset={journalOffset}
-      count={journal.data?.has_more ? 100 : 0} change={setJournalOffset}/>}
+    <details className="arm2-deletion-journal"><summary>Журнал удаления</summary>
+      <ErrorMessage error={journal.error} retry={journal.reload}/>
+      {journal.data && (journal.data.items.length ? <ul>{journal.data.items.map(item => <li key={item.id}>
+        <button type="button" onClick={() => setShowReceipt(item.id)}>
+          {new Date(item.executed_at).toLocaleString('ru-RU')} · {item.objects.length}
+        </button></li>)}</ul> : <p>Удалённых наборов пока нет.</p>)}
+      {!!(journalOffset || journal.data?.has_more) && <Pagination offset={journalOffset}
+        count={journal.data?.has_more ? batchLimit : 0} change={setJournalOffset}/>}
+    </details>
   </section>;
 }
 

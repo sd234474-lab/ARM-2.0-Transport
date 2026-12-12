@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -14,6 +15,7 @@ from app.arm2.counterparty_store import create_counterparty, update_counterparty
 from app.arm2.deletion_cleanup import clean_job
 from app.arm2.deletion_routes import router as deletion_router
 from app.arm2.deletion_service import CLEANUP, deletion_history_allowed
+from app.arm2.document_file_storage import validate_local_storage
 from app.arm2.document_kind_models import DocumentKind
 from app.arm2.document_kind_store import create_document_kind, update_document_kind
 from app.arm2.document_models import Document
@@ -67,6 +69,7 @@ from app.arm2.schemas import (
     VehicleTypeUpdate,
     VehicleUpdate,
 )
+from app.arm2.unit_routes import router as unit_router
 from app.arm2.vehicle_models import Vehicle
 from app.arm2.vehicle_store import create_vehicle, set_operational_owner, update_vehicle
 from app.arm2.vehicle_type_models import VehicleType
@@ -75,14 +78,22 @@ from app.auth import CurrentUser, Db, check_permission, require_permission
 from app.models import User
 from app.permissions import Permission
 
-router = APIRouter(prefix="/api/arm2", tags=["arm2"],
-                   lifespan=operation_lifespan({APPLY_OPERATION: apply_job, CLEANUP: clean_job}))
+
+@asynccontextmanager
+async def arm2_lifespan(application):
+    validate_local_storage()
+    async with operation_lifespan({APPLY_OPERATION: apply_job, CLEANUP: clean_job})(application):
+        yield
+
+
+router = APIRouter(prefix="/api/arm2", tags=["arm2"], lifespan=arm2_lifespan)
 router.include_router(deletion_router)
 router.include_router(read_router)  # Static /search paths precede legacy /{id} routes.
 router.include_router(questionnaire_router)
 router.include_router(bulk_router)
 router.include_router(document_router)
 router.include_router(approval_router)
+router.include_router(unit_router)
 Arm2TypeViewer = Annotated[
     User,
     Depends(require_permission(Permission.ARM2_TYPE_VIEW)),
@@ -128,6 +139,8 @@ _EXPECTED_UNIQUE_CONSTRAINTS = {
     "uq_arm2_vehicles_plate_number",
 }
 _HISTORY_VIEW_PERMISSIONS = {
+    "UNIT": Permission.ARM2_UNIT_VIEW,
+    "UNIT-GRP": Permission.ARM2_UNIT_VIEW,
     "APPROVAL": Permission.ARM2_VEH_VIEW,
     "APPROVAL-ITEM": Permission.ARM2_VEH_VIEW,
     "DOCUMENT": Permission.ARM2_DOCUMENT_VIEW,

@@ -12,6 +12,7 @@ from app.arm2 import (
     organization_models,  # noqa: F401
     questionnaire_models,  # noqa: F401
     representative_models,  # noqa: F401
+    unit_models,  # noqa: F401
     vehicle_models,  # noqa: F401
     vehicle_type_models,  # noqa: F401
 )

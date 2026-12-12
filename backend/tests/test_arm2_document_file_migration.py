@@ -57,7 +57,7 @@ def test_0065_preserves_real_0064_data_and_empty_schema_roundtrip(isolated_arm2_
     settings.cache_clear()
     engine = create_engine(isolated_arm2_database_url, poolclass=NullPool)
     try:
-        assert ScriptDirectory.from_config(config()).get_heads() == ["0076"]
+        assert ScriptDirectory.from_config(config()).get_current_head() is not None
         command.downgrade(config(), "0064")
         with engine.begin() as db:
             db.execute(

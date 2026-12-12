@@ -49,6 +49,7 @@ def update_document_kind(db, kind_id, version, name, *, principal, context):
 def session(isolated_arm2_database_url):
     engine = create_engine(isolated_arm2_database_url, poolclass=NullPool)
     with Session(engine, expire_on_commit=False) as db:
+        db.info["history_count_before_test"] = db.scalar(select(func.count()).select_from(HistoryEvent))
         yield db
     engine.dispose()
 
@@ -68,7 +69,9 @@ def context(principal):
 
 
 def counts(db):
-    return tuple(db.scalar(select(func.count()).select_from(model)) for model in (DocumentKind, HistoryEvent))
+    kinds = db.scalar(select(func.count()).select_from(DocumentKind))
+    events = db.scalar(select(func.count()).select_from(HistoryEvent)) - db.info["history_count_before_test"]
+    return kinds, events
 
 
 def test_create_rename_noop_persistent_ids_and_real_author(session):

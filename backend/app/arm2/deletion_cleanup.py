@@ -1,4 +1,7 @@
-"""Run committed cleanup intents through the existing protected B3 storage provider."""
+"""Run committed cleanup intents through the shared protected storage provider."""
+
+from types import SimpleNamespace
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -54,22 +57,15 @@ def clean_original(database, item, report):
         target = item["storage_ref"]
         if not target.startswith(root) or not is_canonical_id("FILE", item["id"]):
             return {"code": "ROOT", "message": "Оригинал вне подтверждённого корня. Требуется сверка хранилища"}
-        parts = target[len(root):].split("/")
-        if len(parts) < 3 or any(part in {"", ".", ".."} or "\\" in part for part in parts) or parts[-2] != item["id"]:
+        try:
+            parts = files.original_parts(target, root.removesuffix("/"))
+        except files.StorageUnavailable:
+            parts = ()
+        if not parts or parts[-2] != item["id"]:
             return {"code": "PATH", "message": "Путь оригинала не прошёл проверку. Требуется сверка хранилища"}
         if still_referenced(db, target):
             return {"code": "REFERENCED", "message": "На оригинал ещё ссылается другая запись или операция"}
     report("STORAGE", 0, 1)
-    provider = files.storage()
-    metadata = getattr(provider, "document_metadata", provider.metadata)
-    item_metadata = metadata(target)
-    if item_metadata is None:
-        return None  # A committed earlier attempt may have moved the exact original to trash.
-    if (item_metadata.get("type"), item_metadata.get("sha256"), item_metadata.get("size")) != (
-        "file", item["sha256"], item["size"]
-    ):
+    if not files.remove_original(SimpleNamespace(**item)):
         return {"code": "IDENTITY", "message": "SHA или размер оригинала изменились. Требуется сверка хранилища"}
-    provider.trash_exchange_file(target, item["sha256"])
-    if metadata(target) is not None:
-        raise files.StorageUnavailable("Оригинал всё ещё в хранилище")
     return None
