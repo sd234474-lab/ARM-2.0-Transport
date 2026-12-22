@@ -87,7 +87,6 @@ def test_0077_to_0078_preserves_populated_schema_and_originals(qa):
     assert len(ok(client.get("/api/arm2/unit-groups"))) == 5
 
 
-@pytest.mark.parametrize("isolated_arm2_database_url", ["0078"], indirect=True)
 def test_seed_rerun_preserves_user_edits_and_sequence_and_blocks_loss(qa):
     client, db, *_ = qa
     group = "/api/arm2/unit-groups/UNIT-GRP-000001"
@@ -112,6 +111,7 @@ def test_seed_rerun_preserves_user_edits_and_sequence_and_blocks_loss(qa):
     assert client.get("/api/arm2/units/UNIT-000005").status_code == 404
     inserted = ok(client.post(group + "/units", json={"name": "Гектар", "symbol": "га", "factor": "10000"}), 201)
     assert inserted["id"] == "UNIT-000007"
+    command.downgrade(config(), "0078")
     with pytest.raises(RuntimeError, match="measurement directory records or history have changed"):
         command.downgrade(config(), "0077")
     assert ok(client.get(group))["version"] == 2

@@ -12,6 +12,7 @@ import BulkVehicles from './BulkVehicles';
 import Questionnaire, {QuestionnaireExport} from './Questionnaire';
 import DocumentKinds from './DocumentKinds';
 import Units from './Units';
+import Territories from './Territories';
 import Documents, { PartyDocuments, DocumentRoute } from './Documents';
 import { CatalogNavigation } from './CatalogNavigation';
 import { CatalogRow } from './CatalogRow';
@@ -32,6 +33,7 @@ export default function Workspace({can, userLookupAllowed = false}: {can: Can; u
   const [ownerDrafts]=useState(()=>new Map<string,OwnerParked>());
   const deletionPage = useMatch('/arm2/deletion');
   const unitView = can('arm2_unit_view');
+  const territoryView = can('arm2_terr_view');
   const docView = can('arm2_doc_kind_view');
   const docEdit = docView && can('arm2_doc_kind_edit');
   const visible = kinds.filter(kind => can(catalogs[kind].permission + '_view'));
@@ -45,7 +47,8 @@ export default function Workspace({can, userLookupAllowed = false}: {can: Can; u
     {can('arm2_veh_view') && can('arm2_document_view') && <><Route path="approvals" element={<Approvals editable={can('arm2_veh_edit')&&can('arm2_document_edit')}/>}/><Route path="approvals/:id" element={<ApprovalRoute editable={can('arm2_veh_edit')&&can('arm2_document_edit')}/>}/>{can('arm2_veh_edit')&&can('arm2_document_edit')&&<Route path="approvals/new" element={<NewApproval can={can}/>}/>}</>}
     {docView && <Route path="document-kinds/*" element={<DocumentKinds editable={docEdit}/>}/>}
     {unitView && <Route path="units/*" element={<Units editable={can('arm2_unit_edit')}/>}/>}
-    <Route path="*" element={visible[0] ? <Navigate to={link(visible[0])} replace/> : docView ? <Navigate to="/arm2/document-kinds" replace/> : unitView ? <Navigate to="/arm2/units" replace/> : <p>Нет прав на просмотр справочников АРМ 2.0</p>}/>
+    {territoryView && <Route path="territories/*" element={<Territories editable={can('arm2_terr_edit')} importable={can('arm2_terr_import')}/>}/>}
+    <Route path="*" element={visible[0] ? <Navigate to={link(visible[0])} replace/> : docView ? <Navigate to="/arm2/document-kinds" replace/> : unitView ? <Navigate to="/arm2/units" replace/> : territoryView ? <Navigate to="/arm2/territories" replace/> : <p>Нет прав на просмотр справочников АРМ 2.0</p>}/>
   </Routes></section></UserLookupAllowed.Provider></OwnerDraftContext.Provider></DeletionPermissions.Provider></DraftScope>;
 }
 function Catalog({kind, can}: {kind: Kind; can: Can}) {
