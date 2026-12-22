@@ -31,7 +31,7 @@ class HistoryEvent(Base):
     __table_args__ = (
         CheckConstraint(
             "object_type IN ('TYPE','VEH','CP','ORG','CPREP','ORGREP','DOC-KIND','DOCUMENT',"
-            "'APPROVAL','APPROVAL-ITEM','UNIT','UNIT-GRP')",
+            "'APPROVAL','APPROVAL-ITEM','UNIT','UNIT-GRP','TERR','CELL')",
             name="ck_arm2_history_object_type",
         ),
         CheckConstraint(
@@ -46,7 +46,9 @@ class HistoryEvent(Base):
             "(object_type = 'APPROVAL' AND object_id ~ '^APPROVAL-[0-9]{6,}$') OR "
             "(object_type = 'APPROVAL-ITEM' AND object_id ~ '^APPROVAL-ITEM-[0-9]{6,}$') OR "
             "(object_type = 'UNIT' AND object_id ~ '^UNIT-[0-9]{6,}$') OR "
-            "(object_type = 'UNIT-GRP' AND object_id ~ '^UNIT-GRP-[0-9]{6,}$')",
+            "(object_type = 'UNIT-GRP' AND object_id ~ '^UNIT-GRP-[0-9]{6,}$') OR "
+            "(object_type = 'TERR' AND object_id ~ '^TERR-[0-9]{6,}$') OR "
+            "(object_type = 'CELL' AND object_id ~ '^CELL-[0-9]{6,}$')",
             name="ck_arm2_history_object_id",
         ),
         CheckConstraint("operation IN ('CREATED', 'UPDATED', 'MARKED', 'UNMARKED', 'DELETED')", name="ck_arm2_history_operation"),

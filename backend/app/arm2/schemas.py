@@ -7,7 +7,8 @@ from app.schemas import StrictModel
 
 PositiveVersion = Annotated[int, Field(strict=True, gt=0)]
 RawReference = Annotated[str, StringConstraints(strip_whitespace=False)]
-HistoryObjectType = Literal["TYPE", "VEH", "CP", "ORG", "CPREP", "ORGREP", "DOC-KIND", "DOCUMENT", "APPROVAL", "APPROVAL-ITEM", "UNIT", "UNIT-GRP"]
+HistoryObjectType = Literal["TYPE", "VEH", "CP", "ORG", "CPREP", "ORGREP", "DOC-KIND", "DOCUMENT",
+                            "APPROVAL", "APPROVAL-ITEM", "UNIT", "UNIT-GRP", "TERR", "CELL"]
 
 
 class DocumentCreate(StrictModel):

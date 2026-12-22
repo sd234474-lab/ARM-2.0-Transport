@@ -1,6 +1,6 @@
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Callable, Protocol
 
 from sqlalchemy import Table, inspect
@@ -403,6 +403,26 @@ for unit_kind, fields in (("UNIT", UNIT_FIELDS), ("UNIT-GRP", UNIT_GROUP_FIELDS)
     ))
 
 
+GEOGRAPHY_FIELDS = {
+    "name": FieldSpec((str,)), "description": FieldSpec((str,), nullable=True),
+    "display_order": FieldSpec((int,)), "state": FieldSpec((str,)),
+    "source_id": FieldSpec((str,), nullable=True),
+    "valid_from": FieldSpec((str,)), "valid_to": FieldSpec((str,), nullable=True),
+}
+for geography_kind, timelines in (("TERR", ("district",)), ("CELL", ("territory", "wialon"))):
+    fields = dict(GEOGRAPHY_FIELDS)
+    if geography_kind == "CELL":
+        fields["address_description"] = FieldSpec((str,), nullable=True)
+    OBJECT_REGISTRY.register(ObjectDefinition(
+        geography_kind,
+        geography_kind,
+        {**fields, **{name + "_periods": FieldSpec((list,)) for name in timelines}},
+        {**fields, "valid_from": FieldSpec((date,)), "valid_to": FieldSpec((date,), nullable=True),
+         "version": FieldSpec((int,)), **{name + "_timeline": FieldSpec((list,)) for name in timelines}},
+        edit_permission=Permission.ARM2_TERR_EDIT,
+    ))
+
+
 def initialize_object_adapters() -> ObjectRegistry:
     """Idempotently attach every production adapter to the shared registry."""
     from app.arm2.document_store import register_document_adapter
@@ -430,4 +450,7 @@ def initialize_object_adapters() -> ObjectRegistry:
     from app.arm2.unit_store import register_unit_adapters
 
     register_unit_adapters(OBJECT_REGISTRY)
+    from app.arm2.territory_store import register_territory_adapters
+
+    register_territory_adapters(OBJECT_REGISTRY)
     return OBJECT_REGISTRY

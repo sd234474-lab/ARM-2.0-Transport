@@ -36,6 +36,9 @@ class Permission(StrEnum):
     ARM2_DOC_KIND_EDIT = "arm2_doc_kind_edit"
     ARM2_UNIT_VIEW = "arm2_unit_view"
     ARM2_UNIT_EDIT = "arm2_unit_edit"
+    ARM2_TERR_VIEW = "arm2_terr_view"
+    ARM2_TERR_EDIT = "arm2_terr_edit"
+    ARM2_TERR_IMPORT = "arm2_terr_import"
     ARM2_DOCUMENT_VIEW = "arm2_document_view"
     ARM2_DOCUMENT_EDIT = "arm2_document_edit"
     ARM2_DELETE_MARK = "arm2_delete_mark"
@@ -43,6 +46,11 @@ class Permission(StrEnum):
 
 
 PERMISSIONS = {
+    Permission.ARM2_TERR_VIEW: ("Просмотр территорий АРМ 2.0", "АРМ 2.0", ()),
+    Permission.ARM2_TERR_EDIT: ("Редактирование территорий АРМ 2.0", "АРМ 2.0", (Permission.ARM2_TERR_VIEW,)),
+    Permission.ARM2_TERR_IMPORT: (
+        "Импорт территорий АРМ 2.0", "АРМ 2.0", (Permission.ARM2_TERR_VIEW, Permission.ARM2_TERR_EDIT),
+    ),
     Permission.ARM2_DELETE_MARK: ("Пометка объектов на удаление", "АРМ 2.0", ()),
     Permission.ARM2_DELETE_EXECUTE: ("Удаление помеченных объектов", "АРМ 2.0", (Permission.ARM2_DELETE_MARK,)),
     Permission.ARM2_DOCUMENT_VIEW: ("Просмотр документов ARM 2.0", "АРМ 2.0", ()),

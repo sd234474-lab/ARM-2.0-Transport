@@ -64,7 +64,7 @@ export const questionnaireApi = {
   cleanupCandidates:()=>api<{id:string;filename:string;status:string}[]>('/arm2/questionnaires/cleanup'),
   cleanup:(id:string)=>api<{pending:number}>('/arm2/questionnaires/'+id+'/cleanup','POST',{}),
 };
-export type ObjectType = Kind | 'CPREP' | 'ORGREP' | 'DOC-KIND' | 'DOCUMENT' | 'APPROVAL' | 'APPROVAL-ITEM' | 'UNIT' | 'UNIT-GRP';
+export type ObjectType = Kind | 'CPREP' | 'ORGREP' | 'DOC-KIND' | 'DOCUMENT' | 'APPROVAL' | 'APPROVAL-ITEM' | 'UNIT' | 'UNIT-GRP' | 'TERR' | 'CELL';
 
 export const unitsPath = '/arm2/units';
 export const unitGroups = '/arm2/unit-groups';

@@ -52,11 +52,20 @@ from app.arm2.reference_paths import (
     verify_questionnaire_staging,
 )
 from app.arm2.representative_models import CounterpartyRepresentative, OrganizationRepresentative
+from app.arm2.territory_models import (
+    Cell,
+    CellTerritoryPeriod,
+    CellWialonPeriod,
+    Territory,
+    TerritoryDistrictPeriod,
+)
 from app.arm2.unit_models import Unit, UnitGroup
 from app.arm2.vehicle_models import Vehicle
 from app.arm2.vehicle_type_models import VehicleType
 
 OBJECT_REGISTRY.register_deletion({
+    "TERR": DeletionType(Territory, 120, collection="/arm2/territories"),
+    "CELL": DeletionType(Cell, 110, collection="/arm2/territories"),
     "UNIT": DeletionType(Unit, 110, collection="/arm2/units"),
     "UNIT-GRP": DeletionType(UnitGroup, 120, collection="/arm2/units"),
     "TYPE": DeletionType(VehicleType, 160, collection="/arm2/type"),
@@ -122,6 +131,9 @@ def reserved_approval_originals(row):
 # These records are removed only with their owner. Staging/reservations have a
 # separate liveness check before they can be retired.
 ARTIFACTS = {policy.model: policy for policy in (
+    DeletionArtifact(CellTerritoryPeriod, 25, name="Принадлежность клетки", owners=(("CELL", "cell_id"),)),
+    DeletionArtifact(CellWialonPeriod, 25, name="Привязка Wialon", owners=(("CELL", "cell_id"),)),
+    DeletionArtifact(TerritoryDistrictPeriod, 25, name="Привязка микрорайона", owners=(("TERR", "territory_id"),)),
     DeletionArtifact(DocumentFileCorrection, 20, name="Исправление загрузки", key_fields=("file_id",)),
     DeletionArtifact(RevisionFile, 30, name="Файл редакции", key_fields=("revision_id", "file_id")),
     DeletionArtifact(DocumentRevisionContext, 40, name="Историческая привязка редакции", key_fields=("revision_id",)),
@@ -200,6 +212,10 @@ def fk(source, fields, target, target_fields="id", *, purpose=Purpose.ACTIVE_DOM
 
 
 PHYSICAL = (
+    fk(CellTerritoryPeriod, "cell_id", Cell, purpose=Purpose.OWNED),
+    fk(CellTerritoryPeriod, "territory_id", Territory, purpose=Purpose.OWNED),
+    fk(CellWialonPeriod, "cell_id", Cell, purpose=Purpose.OWNED),
+    fk(TerritoryDistrictPeriod, "territory_id", Territory, purpose=Purpose.OWNED),
     fk(Unit, "group_id", UnitGroup),
     fk(UnitGroup, "base_unit_id id", Unit, "id group_id"),
     fk(Vehicle, "type_id", VehicleType),

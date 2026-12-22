@@ -59,6 +59,7 @@ const labelOf = (row: Mark) => row.name === row.object_id ? row.object_id : `${r
 const batchLimit = 100;
 const objectTypes: Record<string, string> = {
   UNIT: 'Единица измерения', 'UNIT-GRP': 'Группа единиц',
+  TERR: 'Территория', CELL: 'Клетка',
   VEH: 'Машина', TYPE: 'Тип техники', CP: 'Контрагент', ORG: 'Организация', CPREP: 'Представитель контрагента',
   ORGREP: 'Представитель организации', 'DOC-KIND': 'Тип документа', DOCUMENT: 'Документ',
   APPROVAL: 'Согласование', 'APPROVAL-ITEM': 'Решение по машине',

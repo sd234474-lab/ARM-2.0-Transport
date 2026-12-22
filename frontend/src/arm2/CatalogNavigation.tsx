@@ -4,7 +4,6 @@ import type { Can } from './Workspace';
 
 const unavailable = [
   {label: 'Договоры', description: 'Редакции, стороны и цены', Icon: FileCheck2},
-  {label: 'Территории', description: 'Районы, клетки и зоны', Icon: Map},
   {label: 'Нормативы', description: 'Работы и объекты', Icon: Wrench},
 ];
 
@@ -23,6 +22,7 @@ export function CatalogNavigation({can}: {can: Can}) {
     {label: 'Контрагенты', description: 'Подрядчики, анкеты и документы', Icon: Users, to: '/arm2/cp', visible: cpView, active: cpSection},
     {label: 'Типы документов', description: 'Применимость и имена файлов', Icon: Files, to: '/arm2/document-kinds', visible: can('arm2_doc_kind_view'), active: route === 'document-kinds'},
     {label: 'Единицы измерения', description: 'Группы и коэффициенты', Icon: Ruler, to: '/arm2/units', visible: can('arm2_unit_view'), active: route === 'units'},
+    {label: 'Территории', description: 'Районы, клетки и зоны', Icon: Map, to: '/arm2/territories', visible: can('arm2_terr_view'), active: route === 'territories'},
   ];
 
   return <>
