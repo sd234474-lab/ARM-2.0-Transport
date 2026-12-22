@@ -90,7 +90,12 @@ def test_archive_and_common_del_keep_external_district_and_history(directory):
     assert archived_area["district_periods"][0]["valid_to"] == CHANGE
     assert archived_cell["territory_periods"][0]["valid_to"] == CHANGE
     assert not ok(client.get(BASE, params={"as_of": CHANGE}))["items"]
-    assert len(ok(client.get(BASE, params={"as_of": CHANGE, "include_archive": True}))["items"][0]["cells"]) == 1
+    before = ok(client.get(BASE, params={"as_of": "2026-10-31"}))["items"][0]
+    assert before["as_of_state"] == before["cells"][0]["as_of_state"] == "ACTIVE"
+    assert before["as_of_district_ids"] == [14]
+    after = ok(client.get(BASE, params={"as_of": CHANGE, "include_archive": True}))["items"][0]
+    assert after["as_of_state"] == after["cells"][0]["as_of_state"] == "ARCHIVED"
+    assert after["as_of_district_ids"] == []
     mark(client, "TERR", area["id"])
     alone = preview(client, ("TERR", area["id"]))
     assert not alone["can_execute"]
@@ -146,6 +151,10 @@ def test_concurrent_assignments_and_boundary(directory):
     new = ok(client.post(f"{BASE}/CELL", json={"name": "На границе", "territory_id": left["id"],
                                           "valid_from": CHANGE, "wialon": pair}), 201)
     assert new["wialon_periods"][0]["valid_from"] == CHANGE
+    for day, expected in (("2026-10-31", winner["id"]), (CHANGE, new["id"]), ("2026-11-02", new["id"])):
+        areas = ok(client.get(BASE, params={"as_of": day}))["items"]
+        assigned = [cell["id"] for area in areas for cell in area["cells"] if cell["as_of_wialon"]]
+        assert assigned == [expected]
 
 
 def test_exact_seed_missing_district_rerun_and_edit(directory):

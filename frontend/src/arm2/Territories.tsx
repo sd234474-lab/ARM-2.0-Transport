@@ -12,6 +12,7 @@ type Period = {valid_from: string; valid_to: string | null};
 type Entry = {
   id: string; version: number; name: string; description: string | null; source_id: string | null;
   display_order: number; state: 'ACTIVE' | 'ARCHIVED'; valid_from: string; valid_to: string | null;
+  as_of_state?: 'ACTIVE' | 'ARCHIVED';
   address_description?: string | null;
   territory_periods?: (Period & {territory_id: string})[];
   district_periods?: (Period & {district_id: number})[];
@@ -86,7 +87,7 @@ function TerritoryTree({editable, importable}: {editable: boolean; importable: b
       {area.cells.length > 0 && <table><thead><tr><th>Клетка</th><th>ID</th><th>Адрес</th><th>Состояние</th></tr></thead>
         <tbody>{area.cells.map(cell => <tr key={cell.id}>
           <td><Link to={recordPath(cell.id)}>{cell.name}</Link></td>
-          <td>{cell.id}</td><td>{cell.address_description}</td><td>{cell.state === 'ACTIVE' ? 'Действует' : 'Архив'}</td>
+          <td>{cell.id}</td><td>{cell.address_description}</td><td>{(cell.as_of_state ?? cell.state) === 'ACTIVE' ? 'Действует' : 'Архив'}</td>
         </tr>)}</tbody>
       </table>}
     </details>)}

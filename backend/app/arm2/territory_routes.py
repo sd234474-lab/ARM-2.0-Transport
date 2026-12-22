@@ -119,6 +119,10 @@ def _tree(db, day, query, include_archive):
         return any(query in str(row.get(key) or "").casefold()
                    for key in ("name", "id", "source_id", "address_description"))
 
+    def at_date(row):
+        state = "ARCHIVED" if row["valid_to"] is not None and row["valid_to"] <= stamp else "ACTIVE"
+        return {**row, "as_of_state": state}
+
     children = {}
     for cell in filter(visible, cells):
         periods = cell["territory_periods"]
@@ -126,7 +130,8 @@ def _tree(db, day, query, include_archive):
         if relevant is None and include_archive and periods and cell["valid_to"] is not None and cell["valid_to"] <= stamp:
             relevant = periods[-1]
         if relevant is not None:
-            children.setdefault(relevant["territory_id"], []).append(cell)
+            wialon = next((period for period in cell["wialon_periods"] if store.as_of(period, stamp)), None)
+            children.setdefault(relevant["territory_id"], []).append({**at_date(cell), "as_of_wialon": wialon})
 
     tree = []
     for area in filter(visible, areas):
@@ -135,7 +140,8 @@ def _tree(db, day, query, include_archive):
             rows = list(filter(matches, rows))
             if not rows:
                 continue
-        tree.append({**area, "cells": rows})
+        district_ids = [period["district_id"] for period in area["district_periods"] if store.as_of(period, stamp)]
+        tree.append({**at_date(area), "as_of_district_ids": district_ids, "cells": rows})
     return {"as_of": stamp, "items": tree}
 
 
