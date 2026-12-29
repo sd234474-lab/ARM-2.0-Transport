@@ -163,7 +163,10 @@ class DistributionApprove(BaseModel):
 
 
 def _results(db, user, *, query=None, identifier=None):
-    columns = []
+    approved_price = select(ContractRevision.signed_amount).where(
+        ContractRevision.contract_id == Contract.id, ContractRevision.state == "APPROVED",
+    ).order_by(ContractRevision.approved_at.desc(), ContractRevision.id.desc()).correlate(Contract).limit(1).scalar_subquery()
+    columns = [approved_price.label("approved_price")]
     joins = []
     for field in ("customer_cp", "customer_org", "contractor_cp", "contractor_org"):
         party_cls, permission = ((Counterparty, Permission.ARM2_CP_VIEW) if field.endswith("_cp")
@@ -208,6 +211,7 @@ def _public(result, *, detail=False):
         "customer_name": names.get("customer_cp_name") or names.get("customer_org_name"),
         "contractor_name": names.get("contractor_cp_name") or names.get("contractor_org_name"),
         "service_from": row.service_from, "service_to": row.service_to, "archive_state": row.archive_state,
+        "approved_price": format(names["approved_price"], "f") if names.get("approved_price") is not None else None,
     }
     if detail:
         base.update({field: getattr(row, field) for field in ContractCreate.model_fields})

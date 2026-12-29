@@ -25,7 +25,7 @@ const fields = {
 const dateFields = new Set(['signed_on', 'service_from', 'service_to', 'term_end']);
 type Contract = RecordData & {
   kind: 'MK' | 'SUB'; archive_state: 'ACTIVE' | 'ARCHIVED'; customer_name?: string | null;
-  contractor_name?: string | null; display_name?: string;
+  contractor_name?: string | null; display_name?: string; approved_price?: string | null;
 };
 type Page = {items: Contract[]; matched: number; limit: number; offset: number};
 const start: Contract = {id: '', version: 0, name: '', kind: 'MK', archive_state: 'ACTIVE'};
@@ -84,13 +84,14 @@ function Directory({can}: {can: Can}) {
     {page.data && <>
       <p>Найдено: {page.data.matched}</p>
       <div className="arm2-table arm2-catalog-table"><table>
-        <thead><tr><th>Номер и название</th><th>Тип</th><th>Контрагент</th><th>Период работ</th><th>Состояние</th></tr></thead>
+        <thead><tr><th>Номер и название</th><th>Тип</th><th>Контрагент</th><th>Период работ</th><th>Сумма, ₽</th><th>Состояние</th></tr></thead>
         <tbody>{page.data.items.map(row => <CatalogRow key={row.id}>
           <td><Link to={base + '/' + row.id} state={state}>{[row.number, row.name !== row.number ? row.name : null].filter(Boolean).join(' · ')}</Link></td>
           <td>{kinds.find(item => item.value === row.kind)?.label}</td>
           <td>{(row.kind === 'MK' ? row.customer_name : row.contractor_name) ?? '—'}</td>
           <td>{[row.service_from, row.service_to].filter(Boolean).join(' — ') || '—'}</td>
-          <td>{states.find(item => item.value === row.archive_state)?.label}</td>
+          <td>{row.approved_price ?? '—'}</td>
+          <td>{row.archive_state === 'ARCHIVED' ? 'Архив' : row.approved_price != null ? 'Утверждён' : 'Черновик'}</td>
         </CatalogRow>)}</tbody>
       </table></div>
       <Pagination offset={offset} count={offset + 100 < page.data.matched ? 100 : 0} change={next => set('offset', String(next))}/>
@@ -143,11 +144,13 @@ function ContractEditor({initial, can, reload}: {initial: Contract; can: Can; re
     return <PartyPicker kind={kind} label={label} hideIdentifier disabled={!editable} selected={String(draft[key] ?? '')}
       change={id => change(key, id || null)}/>;
   };
+  const locked = original.approved_price != null;
   return <article>
     <CatalogHeader title={original.display_name || 'Новый договор'}>
       <DeletionMark kind="CONTRACT" id={original.id} version={original.version} editable={editAllowed(can)}/>
       {original.id && <button type="button" aria-expanded={history} onClick={() => setHistory(!history)}>История</button>}
     </CatalogHeader>
+    {locked && <p>Утверждённая сумма <strong>{original.approved_price} ₽</strong></p>}
     {initial.id && <div className="arm2-actions" aria-label="Разделы договора">
       <button type="button" aria-pressed={!documentTab && !revisionTab && !section} onClick={() => chooseTab('')}>Основное</button>
       {(Object.keys(sectionNames) as ContractSection[]).map(key =>
@@ -178,15 +181,18 @@ function ContractEditor({initial, can, reload}: {initial: Contract; can: Can; re
         else navigate(base + '/' + saved.id, {replace: true, state: location.state});
       }}>
       {editable => <fieldset disabled={!editable} className="arm2-grid">
-        <Field field="kind" label="Тип договора" value={draft.kind} options={kinds} change={value => change('kind', String(value))}/>
         <Field field="archive_state" label="Состояние" value={draft.archive_state} options={states}
           change={value => change('archive_state', String(value))}/>
-        {party('customer', draft.kind === 'MK' ? 'CP' : 'ORG', editable)}
-        {party('contractor', draft.kind === 'MK' ? 'ORG' : 'CP', editable)}
-        {Object.entries(fields).filter(([key]) => draft.kind === 'MK' || !['ikz', 'eis_url'].includes(key)).map(([key, label]) =>
+        <Field field="note" label={fields.note} value={draft.note} change={value => change('note', String(value ?? '') || null)}/>
+        <fieldset disabled={locked} className="arm2-grid">
+          <Field field="kind" label="Тип договора" value={draft.kind} options={kinds} change={value => change('kind', String(value))}/>
+          {party('customer', draft.kind === 'MK' ? 'CP' : 'ORG', editable && !locked)}
+          {party('contractor', draft.kind === 'MK' ? 'ORG' : 'CP', editable && !locked)}
+          {Object.entries(fields).filter(([key]) => key !== 'note' && (draft.kind === 'MK' || !['ikz', 'eis_url'].includes(key))).map(([key, label]) =>
           dateFields.has(key) ? <label className="arm2-field" key={key}>{label}<input type="date" value={String(draft[key] ?? '')}
             onChange={event => change(key, event.target.value || null)}/></label> :
             <Field key={key} field={key} label={label} value={draft[key]} change={value => change(key, String(value ?? '') || null)}/>)}
+        </fieldset>
       </fieldset>}
     </SaveForm>}
     {history && original.id && <History type="CONTRACT" id={original.id}/>}
