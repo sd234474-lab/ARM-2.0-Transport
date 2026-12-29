@@ -216,6 +216,7 @@ def prepare(db, user, session_hash, document, expected_version, key, selection, 
         raise ObjectVersionConflictError("Документ изменён другим оператором")
     current = revision_files(db, document.id, document.current_revision_id)
     if correction:
+        _ensure_contract_basis_file_can_be_corrected(db, document, correction["file_id"])
         if correction["file_id"] not in {row.id for row in current}:
             raise ValueError("Исправить можно только файл текущего комплекта")
         if db.get(DocumentFileCorrection, correction["file_id"]):
@@ -324,6 +325,19 @@ def prepare(db, user, session_hash, document, expected_version, key, selection, 
     return attempt
 
 
+def _ensure_contract_basis_file_can_be_corrected(db, document, file_id):
+    if document.parent_type != "CONTRACT":
+        return
+    from app.arm2.contract_models import ContractRevision
+
+    if db.scalar(select(ContractRevision.id).join(
+        RevisionFile, RevisionFile.revision_id == ContractRevision.basis_document_revision_id,
+    ).where(
+        ContractRevision.basis_document_id == document.id, RevisionFile.file_id == file_id,
+    ).limit(1)):
+        raise ObjectVersionConflictError("Оригинал используется как основание редакции договора")
+
+
 def accept(db, user, session_hash, ptype, pid, docid, expected_version, key, selection, correction=None):
     from app.arm2.deletion_service import deleted_reference, resolve_reference, retired_command
     from app.arm2.reference_paths import verify_file_acceptance
@@ -382,6 +396,8 @@ def accept(db, user, session_hash, ptype, pid, docid, expected_version, key, sel
             locked = ADAPTER.lock_record(db, docid)  # Existing lock order: kind -> document.
             if locked.version != expected_version:
                 raise ObjectVersionConflictError("Документ изменён; черновик и прежняя редакция сохранены")
+            if correction:
+                _ensure_contract_basis_file_can_be_corrected(db, locked, correction["file_id"])
             reauthorize(db, user, session_hash, ptype, pid, docid)
             if any(db.get(DocumentFileCorrection, item["id"]) for item in plan["files"]):
                 raise ValueError("Исправленный оригинал нельзя возвращать в рабочий комплект")

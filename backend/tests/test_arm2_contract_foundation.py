@@ -1,0 +1,189 @@
+"""Exercise initial contract and work entry points with an isolated PostgreSQL database."""
+
+import hashlib
+import json
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import func, select
+from test_arm2_deletion import ok
+from test_arm2_document_file_api import FakeDisk, accept, bundle, pdf, stage
+from test_arm2_units import GROUPS, group, login_as, unit
+from test_arm2_units import directory as directory
+
+from app.arm2 import contract_import, document_file_storage
+from app.arm2.contract_input import ManifestError
+from app.arm2.contract_models import Contract, ContractImportReceipt
+from app.arm2.work_models import Work
+from app.models import User
+
+WORKS = "/api/arm2/works"
+CONTRACTS = "/api/arm2/contract"
+
+
+def test_work_hierarchy_versions_and_unit_archive(directory):
+    client, _ = directory
+    measurement = group(client)
+    quantity = unit(client, measurement["id"])
+    parent = ok(client.post(WORKS, json={"name": "Уборка"}), 201)
+    child = ok(client.post(WORKS, json={
+        "name": "Сбор мусора", "parent_id": parent["id"], "unit_id": quantity["id"],
+    }), 201)
+    assert child["parent_name"] == parent["name"]
+    assert child["unit_symbol"] == quantity["symbol"]
+    no_op = ok(client.put(f"{WORKS}/{child['id']}", json={
+        "name": child["name"], "parent_id": parent["id"], "unit_id": quantity["id"], "expected_version": 1,
+    }))
+    assert no_op["version"] == 1
+    cycle = client.put(f"{WORKS}/{parent['id']}", json={
+        "name": parent["name"], "parent_id": child["id"], "expected_version": 1,
+    })
+    assert cycle.status_code == 409
+    updated = ok(client.put(f"{GROUPS}/{measurement['id']}", json={
+        "name": measurement["name"], "expected_version": 1, "archive_state": "ARCHIVED",
+    }))
+    assert updated["version"] == 2
+    assert measurement["id"] not in {row["id"] for row in ok(client.get(GROUPS))}
+    assert measurement["id"] in {row["id"] for row in ok(client.get(GROUPS, params={"include_archive": True}))}
+    assert child["unit_id"] == ok(client.get(f"{WORKS}/{child['id']}"))["unit_id"]
+    assert client.post(WORKS, json={"name": "Новое назначение", "unit_id": quantity["id"]}).status_code == 422
+    login_as(client, "no-units")
+    assert client.get(WORKS).status_code == 403
+    assert client.post(WORKS, json={"name": "Запрещено"}).status_code == 403
+
+
+def test_contract_card_document_parent_and_access(directory):
+    client, _ = directory
+    contract = ok(client.post(CONTRACTS, json={
+        "kind": "MK", "number": "СИНТЕТИЧЕСКИЙ-1", "name": "Тестовый договор", "service_from": "2026-01-01",
+    }), 201)
+    path = f"{CONTRACTS}/{contract['id']}"
+    search = ok(client.get(CONTRACTS + "/search", params={"q": "синтетический", "kind": "MK"}))
+    assert {item["id"] for item in search["items"]} == {contract["id"]}
+    assert ok(client.put(path, json={"kind": "MK", "expected_version": 1, "note": "Примечание"}))["version"] == 2
+    assert client.put(path, json={"kind": "MK", "expected_version": 1, "note": "Конфликт"}).status_code == 409
+    assert ok(client.get(path))["note"] == "Примечание"
+    doc_type = ok(client.post("/api/arm2/document-kinds", json={
+        "name": "Основание договора", "applicable_object_types": ["CONTRACT"], "max_current_documents": None,
+    }), 201)
+    doc = ok(client.post(path + "/documents", json={"name": "Договор", "kind_ref": doc_type["id"]}), 201)
+    assert doc["parent_type"] == "CONTRACT"
+    assert doc["parent_id"] == contract["id"]
+    assert ok(client.get(path + "/documents/" + doc["id"]))["id"] == doc["id"]
+    login_as(client, "no-units")
+    assert client.get(path).status_code == 403
+    assert client.get(path + "/documents/" + doc["id"]).status_code == 403
+
+
+def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, tmp_path):
+    client, _ = directory
+    fake = FakeDisk(tmp_path / "disk")
+    monkeypatch.setattr(document_file_storage, "storage", lambda: fake)
+    monkeypatch.setenv("ARM2_DOCUMENT_DISK_ROOT", "ARM2_TEST/CONTRACTS")
+    cp = ok(client.post("/api/arm2/counterparties", json={"name": "Заказчик", "type": "Юридическое лицо"}), 201)
+    org = ok(client.post("/api/arm2/organizations", json={"name": "Исполнитель"}), 201)
+    measurement = group(client)
+    work = ok(client.post(WORKS, json={"name": "Тестовая услуга", "unit_id": measurement["base_unit_id"]}), 201)
+    contract = ok(client.post(CONTRACTS, json={
+        "kind": "MK", "name": "Тестовый контракт", "number": "СИНТ-1", "subject": "Синтетический пример",
+        "customer_cp_id": cp["id"], "contractor_org_id": org["id"], "signed_on": "2026-01-01",
+        "service_from": "2026-01-01", "service_to": "2026-01-31",
+    }), 201)
+    path = f"{CONTRACTS}/{contract['id']}"
+    kind = ok(client.post("/api/arm2/document-kinds", json={
+        "name": "Основание", "applicable_object_types": ["CONTRACT"], "max_current_documents": None,
+    }), 201)
+    doc = ok(client.post(path + "/documents", json={"name": "Подписанный контракт", "kind_ref": kind["id"]}), 201)
+    doc_path = path + "/documents/" + doc["id"]
+    ok(accept(client, doc_path, 1, [stage(client, doc_path, pdf(), "Контракт.pdf")]))
+    accepted = bundle(client, doc_path)["revisions"][0]
+    revision_body = {"contract_version": 1, "basis_kind": "ORIGINAL",
+        "document_date": "2026-01-01", "signed_on": "2026-01-01", "effective_from": "2026-01-01",
+        "signed_amount": "12.50", "basis_document_id": doc["id"], "basis_document_revision_id": accepted["id"]}
+    revision = ok(client.post(path + "/revisions", json=revision_body), 201)["revision"]
+    rev_path = path + "/revisions/" + revision["id"]
+    dates = {"valid_from": "2026-01-01", "valid_to": "2026-02-01", "source_locator": "Тест, приложение"}
+    first = ok(client.post(rev_path + "/conditions", json={"contract_version": 2, "expected_version": 1,
+        "group": "stages", "identity": {"number": "1", "name": "Январь"},
+        "values": {**dates, "approved_amount": "12.50"}}), 201)
+    rate = ok(client.post(rev_path + "/conditions", json={"contract_version": 3, "expected_version": 2,
+        "group": "rates", "identity": {"stage_id": first["condition"]["stage_id"], "position": "1",
+                                      "source_mk_rc_id": None},
+        "values": {**dates, "name": "Тестовая работа", "work_id": work["id"], "unit_id": work["unit_id"],
+                   "volume": "5", "tariff": "2.5", "amount": "12.50", "method": "DIRECT", "scope_level": "STAGE"}}), 201)
+    assert rate["revision_version"] == 3
+    points = "/api/arm2/territories"
+    territory = ok(client.post(points + "/TERR", json={"name": "Испытательная территория", "valid_from": "2026-01-01"}), 201)
+    cell_a = ok(client.post(points + "/CELL", json={
+        "name": "Клетка А", "valid_from": "2026-01-01", "territory_id": territory["id"],
+    }), 201)
+    cell_b = ok(client.post(points + "/CELL", json={
+        "name": "Клетка Б", "valid_from": "2026-01-01", "territory_id": territory["id"],
+    }), 201)
+    area = ok(client.post(rev_path + "/conditions", json={"contract_version": 4, "expected_version": 3,
+        "group": "areas", "identity": {"territory_id": territory["id"], "source_name": "Участок договора",
+                                         "source_locator": "Тест"},
+        "values": dates}), 201)
+    op = ok(client.post(path + "/physical-work", json={"contract_version": 5, "name": "Учётная площадь",
+                                                       "unit_id": work["unit_id"]}), 201)["item"]
+    amount = ok(client.post(rev_path + "/conditions", json={"contract_version": 6, "expected_version": 4,
+        "group": "quantities", "values": {**dates, "op_id": op["id"], "area_id": area["condition"]["area_id"],
+                                         "value": "5.5", "status": "VALUE", "supersedes_id": None,
+                                         "printed_total": None}}), 201)["condition"]
+    report = ok(client.get(rev_path + "/preview"))
+    assert report == {"total": "12.50", "signed_amount": "12.50", "stage_count": 1, "rate_count": 1}
+    action = {"contract_version": 7, "expected_version": 5, "key": str(uuid4())}
+    result = ok(client.post(rev_path + "/approve", json=action))
+    assert result == {"contract_version": 8, "revision_version": 6}
+    assert ok(client.post(rev_path + "/approve", json=action)) == result
+    assert ok(client.get(rev_path))["state"] == "APPROVED"
+    assert client.post(rev_path + "/conditions", json={"contract_version": 8, "expected_version": 6,
+        "group": "stages", "values": {**dates, "stage_id": first["condition"]["stage_id"],
+                                      "approved_amount": "12.50"}}).status_code == 422
+    assert client.post(doc_path + "/corrections", json={"expected_version": 2,
+        "idempotency_key": str(uuid4()), "file_id": accepted["files"][0]["id"]}).status_code == 409
+    distribution_path = path + "/cell-versions"
+    definition = {"contract_version": 8, "op_id": op["id"], "territory_id": territory["id"],
+        "basis_ids": [amount["id"]], "method": "EVEN", "certainty": "CONDITIONAL", "coverage": "COMPLETE", **dates}
+    assert client.post(distribution_path, json={**definition, "items": [{"cell_id": cell_a["id"]}]}).status_code == 422
+    split = ok(client.post(distribution_path, json={**definition,
+        "items": [{"cell_id": cell_a["id"]}, {"cell_id": cell_b["id"]}]}), 201)
+    assert split["items"] == {cell["id"]: {"numerator": "11", "denominator": "4"} for cell in (cell_a, cell_b)}
+    confirmed = ok(client.post(f"{distribution_path}/{split['version']['id']}/approve", json={
+        "contract_version": split["contract_version"], "expected_version": split["version"]["version"]}))
+    assert confirmed["version"]["state"] == "APPROVED"
+    assert confirmed["remaining"] == {"numerator": "0", "denominator": "1"}
+
+
+def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(directory, monkeypatch, tmp_path):
+    _, db = directory
+    principal_id = db.scalar(select(User.id).where(User.login == "units-admin"))
+    evidence_file = b"synthetic evidence"
+    (tmp_path / "source.txt").write_bytes(evidence_file)
+    evidence = {"source": "synthetic", "sheet": "контроль", "row": 1}
+    path = tmp_path / "manifest.json"
+    manifest = {"format": "CONTRACT-FOUNDATION-01", "target": "arm2-issue101-test",
+        "base_sha": contract_import.BASE, "reuse": [], "attachments": [], "control": [], "unresolved": [],
+        "sources": [{"key": "synthetic", "file": "source.txt", "sha256": hashlib.sha256(evidence_file).hexdigest()}],
+        "actions": [
+            {"key": "work", "action": "work", "evidence": evidence, "values": {"name": "Уборка"}},
+            {"key": "contract", "action": "contract", "evidence": evidence,
+             "values": {"kind": "MK", "name": "Синтетический договор", "number": "С-1"}},
+            {"key": "error", "action": "contract", "evidence": evidence,
+             "values": {"kind": "MK", "name": "Дубликат", "number": "С-1"}},
+        ]}
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    target = {"project": "arm2-issue101-test", "image_sha": "1" * 40, "expected_sha": "1" * 40}
+    with pytest.raises(ManifestError, match="целевой контур"):
+        contract_import.apply_manifest(db, path, principal_id, **target)
+    monkeypatch.setattr(contract_import, "_scope", lambda *args, **kwargs: None)
+    with pytest.raises(ManifestError, match="Номер договора"):
+        contract_import.apply_manifest(db, path, principal_id, **target)
+    assert [db.scalar(select(func.count()).select_from(cls)) for cls in (Work, Contract, ContractImportReceipt)] == [0, 0, 0]
+    manifest["actions"].pop()
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    result = contract_import.apply_manifest(db, path, principal_id, **target)
+    repeat = contract_import.apply_manifest(db, path, principal_id, **target)
+    assert not result["replayed"] and repeat["replayed"]
+    assert result["map"] == repeat["map"]
+    assert [db.scalar(select(func.count()).select_from(cls)) for cls in (Work, Contract, ContractImportReceipt)] == [1, 1, 1]

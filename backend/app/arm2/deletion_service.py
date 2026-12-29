@@ -8,6 +8,7 @@ from sqlalchemy import delete, inspect, select, text, tuple_, update
 
 from app.arm2 import deletion_relations as relations
 from app.arm2.approval_store import access as approval_access
+from app.arm2.deletion_history import blockers as historical_link_blockers
 from app.arm2.deletion_models import DeletionBatch, DeletionMark
 from app.arm2.document_file_models import DocumentFile
 from app.arm2.document_store import PARENTS, parent_access
@@ -103,9 +104,23 @@ def object_access(db, user, kind, row, *, edit=False):
 def public_object(kind, row, mark):
     return {
         "object_type": kind, "object_id": row.id, "version": row.version,
-        "name": getattr(row, "name", row.id), "path": relations.card_path(kind, row),
+        "name": _object_name(kind, row), "path": relations.card_path(kind, row),
         "scope": scope(kind, row), "mark": mark.command_id if mark else None,
     }
+
+
+_CONTRACT_LABELS = {
+    "CONTRACT": "Договор без названия", "CONTRACT-REV": "Редакция договора", "CONTRACT-STAGE": "Этап договора",
+    "CONTRACT-AREA": "Договорная территория", "CONTRACT-OP": "Физический показатель",
+    "CONTRACT-OP-VALUE": "Объём работ", "CONTRACT-RC": "Расчётная строка", "CONTRACT-ALLOC": "Передача работ",
+    "CONTRACT-CELL-VER": "Распределение по клеткам", "CONTRACT-CELL-ITEM": "Клетка в распределении",
+}
+
+
+def _object_name(kind, row):
+    if kind == "CONTRACT":
+        return " · ".join(filter(None, (row.number, row.name))) or _CONTRACT_LABELS[kind]
+    return getattr(row, "name", None) or getattr(row, "source_name", None) or _CONTRACT_LABELS.get(kind, row.id)
 
 
 def get_mark(db, user, key):
@@ -189,6 +204,16 @@ def dependency(db, user, reference, selected):
     if purpose == relations.Purpose.OPEN_OPERATION:
         return {**entry, "object_type": row.__tablename__, "name": policy.label, "blocking": True,
                 "reason": "Завершите или отмените операцию", **operation_details(db, policy, row, user)}
+    if purpose == relations.Purpose.PROTECTED_DOMAIN:
+        link = {**entry, "blocking": True, "reason": "Сохранённая договорная или справочная связь защищена"}
+        kind = OBJECT_REGISTRY.deletion_type_for(type(row))
+        if kind is not None:
+            try:
+                object_access(db, user, kind, row)
+            except (ObjectAuthorizationError, ObjectNotFoundError):
+                return link
+            return {**link, "name": _object_name(kind, row), "path": relations.card_path(kind, row)}
+        return link
     if purpose == relations.Purpose.OWNED and type(row) in relations.ARTIFACTS:
         artifact = relations.ARTIFACTS[type(row)]
         key = relations.owner_key(row)
@@ -254,6 +279,12 @@ def preflight(db, user, keys, models):
     ]
     dependent = {}
     selection = set(keys)
+    for row in rows:
+        kind, identifier = relations.object_key(row)
+        for reason in historical_link_blockers(db, kind, row):
+            entry = {"target_type": kind, "target_id": identifier, "field": "history",
+                     "purpose": relations.Purpose.PROTECTED_DOMAIN, "blocking": True, "reason": reason}
+            dependent[(identifier, "", "", "history", reason)] = entry
     for source in sources:
         link = dependency(db, user, source, selection)
         if source.retired and source.source not in artifacts:

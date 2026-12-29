@@ -1,0 +1,285 @@
+"""One-time transactional application of a private contractual manifest."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import NAMESPACE_URL, uuid5
+
+from sqlalchemy import func, select, text
+
+from app.arm2 import contract_cells, contract_store
+from app.arm2 import document_file_storage as files
+from app.arm2.contract_input import ManifestError, _verified_local, dry_run, read_manifest
+from app.arm2.contract_models import Contract, ContractImportReceipt, ContractRevision
+from app.arm2.deletion_relations import deletion_policies, lock_writes, registered_models
+from app.arm2.document_file_models import DocumentFile
+from app.arm2.document_file_store import publish_prepared_revision_in_transaction
+from app.arm2.document_kind_models import DocumentKind
+from app.arm2.ids import is_canonical_id, next_id
+from app.arm2.object_save import ObjectAuthorizationError, SaveContext
+from app.arm2.work_models import Work
+from app.arm2.work_store import save_work
+from app.config import settings
+from app.models import User, WorkType
+from app.permissions import Permission, has_permission
+
+BASE = "e47ec95cc7ded2a8839d946a78b0bcaf54ec4f95"
+TARGET_DB = "arm2_issue101_test"
+TARGET_PROJECT = "arm2-issue101-test"
+
+_WITNESSES = {
+    "CP": {"name", "inn"}, "ORG": {"name", "inn"}, "UNIT": {"name", "symbol"},
+    "TERR": {"name", "source_id"}, "CELL": {"name", "source_id"},
+    "DOC-KIND": {"name"}, "METKA-WORK": {"name", "code"},
+}
+_LINKS = {"stages": "stage_id", "areas": "area_id", "rates": "rc_id", "allocations": "allocation_id",
+          "quantities": "id"}
+
+
+def _scope(db, manifest, *, project, image_sha, expected_sha):
+    revision = db.scalar(text("SELECT version_num FROM alembic_version"))
+    database = db.scalar(select(func.current_database()))
+    if (settings().app_env != "test" or settings().arm2_document_storage_provider != "LOCAL"
+            or database != TARGET_DB or revision != "0080" or project != TARGET_PROJECT
+            or manifest.target != TARGET_PROJECT or manifest.base_sha != BASE
+            or image_sha != expected_sha or len(expected_sha) != 40
+            or any(c not in "0123456789abcdef" for c in expected_sha)):
+        raise ManifestError("Не подтверждён целевой контур, миграция, файловый провайдер или образ")
+
+
+def _reused(db, rows):
+    result = {}
+    seen = set()
+    for entry in rows:
+        key = entry.kind, entry.identifier
+        if key in seen or entry.witness_field not in _WITNESSES[entry.kind]:
+            raise ManifestError(f"Проверьте однозначность существующей записи {entry.key}")
+        seen.add(key)
+        if entry.kind in {"METKA-WORK", "DOC-KIND"}:
+            row = db.get(WorkType if entry.kind == "METKA-WORK" else DocumentKind, entry.identifier)
+        else:
+            row = contract_store.get(db, entry.kind, entry.identifier)
+        if row is None or getattr(row, entry.witness_field, None) != entry.witness:
+            raise ManifestError(f"Реквизиты существующей записи изменились: {entry.key}")
+        if entry.kind != "METKA-WORK" and getattr(row, "version", None) != entry.expected_version:
+            raise ManifestError(f"Версия существующей записи изменилась: {entry.key}")
+        result[entry.key] = {"id": entry.identifier}
+    return result
+
+
+class OriginalLedger:
+    """Append and flush a private recovery record before publishing each original."""
+
+    def __init__(self, path, namespace):
+        self.path = path
+        self.namespace = namespace
+
+    def append(self, item):
+        plan = {key: item[key] for key in ("id", "storage_ref", "sha256", "size", "token")}
+        data = (json.dumps(plan, ensure_ascii=False) + "\n").encode()
+        with os.fdopen(os.open(self.path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600), "ab") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+    def recover(self, db, *, committed=False):
+        if not self.path.exists():
+            return
+        if self.path.is_symlink() or self.path.stat().st_size > 1024 * 1024:
+            raise ManifestError("Не подтверждён приватный журнал восстановления")
+        plan = [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines()]
+        prefix = f"{files.document_root()}/process/{self.namespace}/"
+        for item in plan:
+            identifier = item["id"]
+            if not is_canonical_id("FILE", identifier) or not item["storage_ref"].startswith(prefix + identifier + "/"):
+                raise ManifestError("Оригинал в журнале не относится к этому пакету")
+            path = files.private_path(item["token"])
+            row = db.get(DocumentFile, identifier)
+            if row:
+                if not committed or row.storage_ref != item["storage_ref"] or not files.verify_remote(row):
+                    raise ManifestError("Восстановление требует сверки сохранённого оригинала")
+            elif committed:
+                raise ManifestError("По сохранённому пакету отсутствует запись об оригинале")
+            elif not files.remove_original(SimpleNamespace(**item)):
+                raise ManifestError("Хранилище не подтвердило откат оригинала")
+            path.unlink(missing_ok=True)
+        self.path.unlink()
+
+
+def _document(db, user, action, values, parent, attachments, root, ledger):
+    if set(values) != {"name", "kind_id"}:
+        raise ManifestError("Для документа укажите название и существующий вид")
+    prepared = []
+    for key in action.attachments:
+        record = attachments[key]
+        path = _verified_local(root, record.file, record.sha256, maximum=settings().max_file_bytes)
+        plan = files.prepare_original(path, file_id=next_id(db, "FILE"), namespace=ledger.namespace,
+                                      name=values["name"], original_upload_name=Path(record.file).name)
+        if plan["sha256"] != record.sha256:
+            files.private_path(plan["token"]).unlink(missing_ok=True)
+            raise ManifestError("Оригинал изменился после проверки манифеста")
+        try:
+            ledger.append(plan)
+        except BaseException:
+            files.private_path(plan["token"]).unlink(missing_ok=True)
+            raise
+        files.ensure_original(plan)
+        prepared.append({**plan, "existing": False})
+    saved = publish_prepared_revision_in_transaction(db, {"parent_type": "CONTRACT", "parent_id": parent.id,
+        "kind_id": values["kind_id"], "document_name": values["name"], "files": prepared},
+        user, SaveContext("HUMAN", str(user.id), "arm2-contract-import", ledger.namespace))
+    return {"id": saved["document_id"], "revision": saved["revision_id"]}
+
+
+def _replace_list_refs(rows, index):
+    return [{field: index[value[1:]]["id"] if isinstance(value, str) and value.startswith("@") else value
+             for field, value in row.items()} for row in rows]
+
+
+def _execute(db, manifest, user, index, root, ledger):
+    attachments = {entry.key: entry for entry in manifest.attachments}
+    for action in manifest.actions:
+        kind = action.action
+        values = {**action.values, **{key: index[ref.ref][ref.value] for key, ref in action.references.items()}}
+        parent_id = index[action.parent]["id"] if action.parent else None
+        if kind == "work":
+            row = save_work(db, user, {"short_name": None, "unit_id": None, "parent_id": None,
+                "metka_work_type_id": None, "description": None, "archive_state": "ACTIVE", **values},
+                correlation_id=ledger.namespace)
+            result = {"id": row.id}
+        elif kind == "contract":
+            from app.arm2.contract_routes import ContractCreate
+
+            if db.scalar(select(Contract.id).where(Contract.number == values.get("number")).limit(1)):
+                raise ManifestError(f"Номер договора уже используется: {action.key}")
+            row = contract_store.save(db, user, "CONTRACT", ContractCreate.model_validate(values).model_dump(),
+                                      correlation_id=ledger.namespace)
+            result = {"id": row.id}
+        elif kind == "condition":
+            revision = contract_store.get(db, "CONTRACT-REV", parent_id)
+            contract = contract_store.get(db, "CONTRACT", revision.contract_id)
+            group = values.pop("group", None)
+            if group not in _LINKS:
+                raise ManifestError("Неизвестный вид условия в пакете")
+            child = _replace_list_refs([action.child], index)[0] if action.child is not None else None
+            _, _, term = contract_store.add_condition(db, user, contract.id, revision.id, group, values,
+                _replace_list_refs(action.operands, index), identity=child, version=revision.version,
+                contract_version=contract.version)
+            result = {"id": term[_LINKS[group]], "condition": term["id"]}
+        elif kind == "approve":
+            revision = contract_store.get(db, "CONTRACT-REV", parent_id)
+            contract = contract_store.get(db, "CONTRACT", revision.contract_id)
+            contract_store.approve_revision(db, user, contract.id, revision.id, version=revision.version,
+                contract_version=contract.version, correlation_id=str(uuid5(NAMESPACE_URL, ledger.namespace + action.key)))
+            result = {"id": revision.id}
+        elif kind == "approve-distribution":
+            version = contract_store.get(db, "CONTRACT-CELL-VER", parent_id)
+            contract = contract_store.get(db, "CONTRACT", version.contract_id)
+            contract_cells.confirm(db, user, contract.id, version.id, version.version, contract.version)
+            result = {"id": version.id}
+        else:
+            contract = contract_store.get(db, "CONTRACT", parent_id)
+            if kind == "document":
+                result = _document(db, user, action, values, contract, attachments, root, ledger)
+            elif kind == "revision":
+                from app.arm2.contract_routes import RevisionWrite
+
+                request = RevisionWrite.model_validate({**values, "contract_version": contract.version})
+                _, revision = contract_store.save_revision(db, user, contract.id,
+                    request.model_dump(exclude={"contract_version"}), contract_version=contract.version)
+                result = {"id": revision.id}
+            elif kind == "physical-work":
+                row = contract_store.save(db, user, "CONTRACT-OP", {"appendix_no": None, "note": None,
+                    **values, "contract_id": contract.id}, correlation_id=ledger.namespace)
+                contract_store.advance_contract(db, user, contract, ledger.namespace)
+                result = {"id": row.id}
+            elif kind == "distribution":
+                _, version, _ = contract_cells.save_distribution(db, user, contract.id, contract.version, {
+                    "valid_to": None, "notes": None, "supersedes_id": None, **values,
+                }, [index[key]["id"] for key in action.basis_ids], _replace_list_refs(action.items, index))
+                result = {"id": version.id}
+            else:
+                raise ManifestError("Команда не входит в операцию первичного наполнения")
+        index[action.key] = result
+
+
+def apply_manifest(db, path: Path, principal_id: int, *, project: str, image_sha: str, expected_sha: str):
+    """Call only from the isolated target with independently verified runtime labels."""
+    manifest, fingerprint = read_manifest(path)
+    if manifest.unresolved:
+        raise ManifestError("В пакете остались неподтверждённые обязательные данные")
+    _scope(db, manifest, project=project, image_sha=image_sha, expected_sha=expected_sha)
+    user = db.get(User, principal_id, populate_existing=True)
+    if (user is None or not user.active or user.deleted_at or not has_permission(user, Permission.ARM2_WORK_EDIT)
+            or not has_permission(user, Permission.ARM2_CONTRACT_APPROVE)):
+        raise ObjectAuthorizationError("Пользователь не уполномочен выполнять первичное наполнение")
+    namespace = str(uuid5(NAMESPACE_URL, manifest.target + ":" + fingerprint))
+    ledger = OriginalLedger(path.with_name("." + fingerprint + ".contract-upload-ledger"), namespace)
+    contract_store.lock_contract_writes(db)
+    lock_writes(db, registered_models(deletion_policies()))
+    receipt = db.get(ContractImportReceipt, manifest.target, populate_existing=True)
+    if receipt is not None:
+        if receipt.manifest_sha256 != fingerprint or receipt.principal_id != user.id:
+            raise ManifestError("В контуре уже зафиксирован другой пакет или другой исполнитель")
+        ledger.recover(db, committed=True)
+        return {**receipt.result, "replayed": True}
+    ledger.recover(db)
+    if any(db.scalar(select(cls.id).limit(1)) for cls in (Work, Contract, ContractRevision)):
+        raise ManifestError("В контуре уже есть договорные данные вне протокола первичного наполнения")
+    try:
+        index = _reused(db, manifest.reuse)
+        _execute(db, manifest, user, index, path.parent.resolve(), ledger)
+        result = {"manifest_sha256": fingerprint, "map": index, "created_commands": len(manifest.actions),
+                  "verified_existing": len(manifest.reuse)}
+        db.add(ContractImportReceipt(target=manifest.target, manifest_sha256=fingerprint,
+                                     principal_id=user.id, result=result))
+        db.commit()
+    except Exception:
+        db.rollback()
+        contract_store.lock_contract_writes(db)
+        outcome = db.get(ContractImportReceipt, manifest.target, populate_existing=True)
+        if outcome is not None and outcome.manifest_sha256 != fingerprint:
+            raise ManifestError("Результат сохранения требует адресной сверки") from None
+        ledger.recover(db, committed=outcome is not None)
+        db.rollback()
+        raise
+    contract_store.lock_contract_writes(db)
+    ledger.recover(db, committed=True)
+    db.rollback()
+    return {**result, "replayed": False}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Подготовка приватного пакета CONTRACT-FOUNDATION-01")
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--principal", type=int)
+    parser.add_argument("--project")
+    parser.add_argument("--image-sha")
+    parser.add_argument("--expected-sha")
+    args = parser.parse_args(argv)
+    try:
+        if args.apply:
+            if not all((args.principal, args.project, args.image_sha, args.expected_sha)):
+                raise ManifestError("Для записи требуются проверенные параметры целевого контура и исполнитель")
+            from sqlalchemy.orm import Session
+
+            from app.db import engine
+
+            with Session(engine()) as db:
+                report = apply_manifest(db, args.manifest, args.principal,
+                    project=args.project, image_sha=args.image_sha, expected_sha=args.expected_sha)
+                report.pop("map")
+        else:
+            report = dry_run(args.manifest)
+    except (ManifestError, ObjectAuthorizationError) as error:
+        parser.exit(2, message=f"{error}\n")
+    except Exception:
+        parser.exit(2, message="Операция остановлена. Сведения приватного пакета сохранены для проверки.\n")
+    print(json.dumps(report, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

@@ -24,7 +24,7 @@ from app.auth import CurrentUser, Db
 
 router = APIRouter()
 router.include_router(file_router)
-ParentToken = Literal["cp", "org", "veh"]
+ParentToken = Literal["cp", "org", "veh", "contract"]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]
 

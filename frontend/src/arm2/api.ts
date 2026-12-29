@@ -64,7 +64,10 @@ export const questionnaireApi = {
   cleanupCandidates:()=>api<{id:string;filename:string;status:string}[]>('/arm2/questionnaires/cleanup'),
   cleanup:(id:string)=>api<{pending:number}>('/arm2/questionnaires/'+id+'/cleanup','POST',{}),
 };
-export type ObjectType = Kind | 'CPREP' | 'ORGREP' | 'DOC-KIND' | 'DOCUMENT' | 'APPROVAL' | 'APPROVAL-ITEM' | 'UNIT' | 'UNIT-GRP' | 'TERR' | 'CELL';
+export type ObjectType = Kind | 'CPREP' | 'ORGREP' | 'DOC-KIND' | 'DOCUMENT' | 'APPROVAL' | 'APPROVAL-ITEM'
+  | 'UNIT' | 'UNIT-GRP' | 'TERR' | 'CELL' | 'WORK' | 'CONTRACT' | 'CONTRACT-REV' | 'CONTRACT-STAGE'
+  | 'CONTRACT-AREA' | 'CONTRACT-OP' | 'CONTRACT-OP-VALUE' | 'CONTRACT-RC' | 'CONTRACT-ALLOC'
+  | 'CONTRACT-CELL-VER' | 'CONTRACT-CELL-ITEM';
 
 export const unitsPath = '/arm2/units';
 export const unitGroups = '/arm2/unit-groups';
@@ -77,12 +80,15 @@ export interface MeasurementUnit extends RecordData {
   group_name: string;
   factor: string;
   is_base: boolean;
+  archive_state: 'ACTIVE' | 'ARCHIVED';
+  group_archive_state: 'ACTIVE' | 'ARCHIVED';
 }
 export interface MeasurementGroup {
   id: string;
   name: string;
   version: number;
   base_unit_id: string;
+  archive_state?: 'ACTIVE' | 'ARCHIVED';
   units: MeasurementUnit[];
 }
 export interface DocumentRecord extends RecordData {parent_type: DocumentParent; parent_id: string; kind_ref: string; kind_name: string; description: string | null; archive_state: 'Неархивный' | 'Архивный'; display_state: 'Не загружен' | 'Доступен' | 'Файл недоступен' | 'Архивный'}
@@ -91,7 +97,7 @@ export type DocumentListRecord = Pick<DocumentRecord, 'id' | 'kind_name' | 'name
   current_revision_id?: string | null;
   preview_files?: Pick<DocumentFile, 'id' | 'original_upload_name'>[];
 };
-export type DocumentParent = 'CP' | 'ORG' | 'VEH';
+export type DocumentParent = 'CP' | 'ORG' | 'VEH' | 'CONTRACT';
 export type FileNamingPreset = 'DOCUMENT_NAME' | 'PARENT_AND_DOCUMENT' | 'PARENT_AND_KIND' | 'VEH_CALIBRATION';
 export interface DocumentKind {id: string; name: string; applicable_object_types: DocumentParent[]; max_current_documents: number | null; version: number; file_naming_template?: FileNamingPreset | null}
 export interface DocumentFile {download_name?: string; id: string; original_upload_name: string; stored_name: string; size: number; sha256: string; media_type: string; extension: string; position: number; correction?: {operation: 'CORRECT'; reason_code: 'incorrect_upload'; actor_id: number; occurred_at: string; history_event_id: number} | null}

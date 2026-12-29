@@ -270,12 +270,12 @@ def search_types(db: Db, user: CurrentUser, q: TextQuery = '', limit: Limit = 10
 
 @router.get('/document-kinds/search', response_model=DocumentKindPage)
 def search_document_kinds(db: Db, user: CurrentUser, q: TextQuery = '', limit: Limit = 100, offset: Offset = 0,
-                          parent: Literal['CP', 'ORG', 'VEH'] | None = None):
+                          parent: Literal['CP', 'ORG', 'VEH', 'CONTRACT'] | None = None):
     check_permission(user, Permission.ARM2_DOC_KIND_VIEW)
     stmt = select(*[getattr(DocumentKind, field).label(field) for field in DocumentKindResponse.model_fields])
     if q.strip():
         stmt = stmt.where(_text_match(DocumentKind.name, q.strip()))
-    parents = {key: DocumentKind.applicable_object_types.contains([key]) for key in ('CP', 'ORG', 'VEH')}
+    parents = {key: DocumentKind.applicable_object_types.contains([key]) for key in ('CP', 'ORG', 'VEH', 'CONTRACT')}
     selected = {'parent': parents[parent]} if parent else {}
     stmt, facets = _with_facets(db, stmt, selected, {'parent': {'all_parents': true(), **parents}})
     return {**_page(db, stmt, DocumentKind, DocumentKind.id, 'asc', limit, offset), 'facets': facets}

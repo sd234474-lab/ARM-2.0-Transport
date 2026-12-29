@@ -5,6 +5,7 @@ from app import models  # noqa: F401
 from app.arm2 import (
     approval_models,  # noqa: F401
     bulk_models,  # noqa: F401
+    contract_models,  # noqa: F401
     counterparty_models,  # noqa: F401
     deletion_models,  # noqa: F401
     history_models,  # noqa: F401
@@ -16,6 +17,7 @@ from app.arm2 import (
     unit_models,  # noqa: F401
     vehicle_models,  # noqa: F401
     vehicle_type_models,  # noqa: F401
+    work_models,  # noqa: F401
 )
 from app.config import settings
 from app.db import Base

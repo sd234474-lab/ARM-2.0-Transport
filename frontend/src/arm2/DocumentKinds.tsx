@@ -9,8 +9,8 @@ import { DeletionMark } from './Deletion';
 import { CatalogHeader, ErrorMessage, History, useAlive, useLoad } from './shared';
 
 const base = '/arm2/document-kinds';
-const parents: DocumentParent[] = ['CP', 'ORG', 'VEH'];
-const names = {CP: 'Контрагенты', ORG: 'Собственные организации', VEH: 'Техника'};
+const parents: DocumentParent[] = ['CP', 'ORG', 'VEH', 'CONTRACT'];
+const names = {CP: 'Контрагенты', ORG: 'Собственные организации', VEH: 'Техника', CONTRACT: 'Договоры'};
 const canonical = (values: DocumentParent[]) => parents.filter(value => values.includes(value));
 const applicability = (values: DocumentParent[]) => canonical(values).map(value => names[value]).join(' / ');
 const multiplicity = (value: number | null) => value === null ? 'Без ограничения' : String(value);
@@ -49,7 +49,7 @@ function KindList({editable}: {editable: boolean}) {
   return <><CatalogHeader title="Типы документов">{editable && <Link className="arm2-create" to={base + '/new'} state={{from: location.pathname + location.search}}>+ Новая запись</Link>}</CatalogHeader>
     <CatalogFilters items={[
       {label:'Все типы документов',count:counts?.all_parents,active:!parent,select:() => setParams({q}, {replace:true})},
-      ...parents.map(key => ({label:`Для ${ {CP:'контрагентов', ORG:'организаций', VEH:'техники'}[key] }`,
+      ...parents.map(key => ({label:`Для ${ {CP:'контрагентов', ORG:'организаций', VEH:'техники', CONTRACT:'договоров'}[key] }`,
         count:counts?.[key],active:parent===key,select:() => setParams({q,parent:key}, {replace:true})})),
     ]}/>
     <label className="arm2-field">Поиск по имени во всём справочнике<input value={q} onChange={event => change(event.target.value, 0, true)}/></label>

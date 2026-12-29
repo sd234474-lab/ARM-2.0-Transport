@@ -5,6 +5,7 @@ import { ApiError } from '../api';
 import { detail, pageSize } from './api';
 import type { CurrentObject, EventDetail, EventSummary, ObjectType, RecordData, Scalar } from './api';
 import { errorText, labels } from './model';
+import {contractFields, contractValue, eventActor, eventCaption, eventSource, foundationHistory} from './contractLabels';
 
 export function CatalogHeader({title, children}: {title: string; children?: ReactNode}) {
   return <header className="arm2-catalog-header">
@@ -53,11 +54,12 @@ export function display(value: unknown): string { return value === null || value
 export function History({type, id}: {type: ObjectType; id: string}) {
   const [offset, setOffset] = useState(0), [eventId, setEventId] = useState<number>();
   const events = useLoad(signal => detail<EventSummary[]>(`/arm2/history/${type}/${encodeURIComponent(id)}?limit=${pageSize}&offset=${offset}`, signal), [type, id, offset]);
-  return <section aria-label="История текущего объекта" className="arm2-history"><h3>История текущего объекта</h3><ErrorMessage error={events.error} retry={events.reload}/>{events.loading && <p role="status">Загружаем историю…</p>}{events.data && <><p>События только этой карточки</p>{events.data.length === 0 && <p>Событий на этой странице нет</p>}<div className="arm2-table"><table><thead><tr><th>Время</th><th>Автор</th><th>Источник</th><th>Версия</th><th>Событие</th></tr></thead><tbody>{events.data.map(event => <tr key={event.event_id}><td>{new Date(event.occurred_at).toLocaleString('ru-RU')}</td><td>{event.actor_kind} {event.actor_id}</td><td>{event.source}</td><td>{display(event.version_before)} → {display(event.version_after)}</td><td><button type="button" onClick={() => setEventId(event.event_id)}>Открыть событие {event.operation}</button></td></tr>)}</tbody></table></div><Pagination offset={offset} count={events.data.length} change={next => {setOffset(next); setEventId(undefined);}}/></>}{eventId !== undefined && <HistoryDetail key={eventId} id={eventId}/>}</section>;
+  return <section aria-label="История текущего объекта" className="arm2-history"><h3>История текущего объекта</h3><ErrorMessage error={events.error} retry={events.reload}/>{events.loading && <p role="status">Загружаем историю…</p>}{events.data && <><p>События только этой карточки</p>{events.data.length === 0 && <p>Событий на этой странице нет</p>}<div className="arm2-table"><table><thead><tr><th>Время</th><th>Автор</th><th>Источник</th><th>Версия</th><th>Событие</th></tr></thead><tbody>{events.data.map(event => <tr key={event.event_id}><td>{new Date(event.occurred_at).toLocaleString('ru-RU')}</td><td>{eventActor(event)}</td><td>{eventSource(event)}</td><td>{display(event.version_before)} → {display(event.version_after)}</td><td><button type="button" onClick={() => setEventId(event.event_id)}>Открыть событие {eventCaption(event)}</button></td></tr>)}</tbody></table></div><Pagination offset={offset} count={events.data.length} change={next => {setOffset(next); setEventId(undefined);}}/></>}{eventId !== undefined && <HistoryDetail key={eventId} id={eventId}/>}</section>;
 }
 export function HistoryDetail({id}: {id: number}) {
   const event = useLoad(signal => detail<EventDetail>(`/arm2/history/events/${id}`, signal), [id]);
-  return <section aria-label="Изменения события"><h4>Было → стало</h4><ErrorMessage error={event.error} retry={event.reload}/>{event.data && <div className="arm2-table"><table><thead><tr><th>Поле</th><th>Было</th><th>Стало</th></tr></thead><tbody>{Object.entries(event.data.changes).map(([field, change]) => <tr key={field}><th>{labels[field] || field}</th><td>{display(change.before)}</td><td>{display(change.after)}</td></tr>)}</tbody></table></div>}</section>;
+  const business = !!event.data && foundationHistory(event.data.object_type);
+  return <section aria-label="Изменения события"><h4>Было → стало</h4><ErrorMessage error={event.error} retry={event.reload}/>{event.data && <div className="arm2-table"><table><thead><tr><th>Поле</th><th>Было</th><th>Стало</th></tr></thead><tbody>{Object.entries(event.data.changes).map(([field, change]) => <tr key={field}><th>{business ? contractFields[field] || "Реквизит" : labels[field] || field}</th><td>{business ? contractValue(field, change.before) : display(change.before)}</td><td>{business ? contractValue(field, change.after) : display(change.after)}</td></tr>)}</tbody></table></div>}</section>;
 }
 export function ReferenceLabel({label, current, path}: {label: string; current?: CurrentObject; path?: string | null}) {
   const [showHistory, setShowHistory] = useState(false);
@@ -76,9 +78,10 @@ export function SaveForm({resource, original, allowed, submit, reload, children,
   const mounted = useRef(true);
   useEffect(() => {mounted.current = true; return () => { mounted.current = false; };}, []);
   const editable = allowed && !denied;
+  const foundationComparison = /^\/arm2\/(works|contract)(\/|$)/.test(resource);
   return <form onChange={() => setSaved(false)} onSubmit={async e => {e.preventDefault(); if (!editable || busy || !showSubmit) return; setBusy(true); setError(undefined); setSaved(false); try {await submit(); if (mounted.current) {setSaved(true); setComparison(undefined);}} catch (e) {if (mounted.current) {setError(e); if (e instanceof ApiError && e.status === 403) setDenied(true);}} finally {if (mounted.current) setBusy(false);}}}>
     {!editable && <p role="status">Только просмотр — нет права редактирования</p>}<ErrorMessage error={error}/>{error instanceof ApiError && error.status === 409 && original.id && <div className="arm2-actions"><button type="button" onClick={async () => {try {setComparison(await detail<RecordData>(resource));} catch (e) {setError(e);}}}>Сравнить с сервером</button><button type="button" onClick={() => {if (window.confirm('Перезагрузить карточку и заменить несохранённые изменения данными сервера?')) reload();}}>Перезагрузить карточку</button></div>}
-    {comparison && <section aria-label="Версия на сервере"><h3>Версия на сервере (ваша форма ниже сохранена)</h3><dl>{Object.entries(comparison).filter(([field]) => !['id', 'version'].includes(field)).map(([field, value]) => <div key={field}><dt>{labels[field] || field}</dt><dd>{display(value)}</dd></div>)}</dl></section>}
+    {comparison && <section aria-label="Версия на сервере"><h3>Версия на сервере (ваша форма ниже сохранена)</h3><dl>{Object.entries(comparison).filter(([field]) => !['id', 'version'].includes(field)).map(([field, value]) => <div key={field}><dt>{foundationComparison ? contractFields[field] || "Реквизит" : labels[field] || field}</dt><dd>{foundationComparison ? contractValue(field, value) : display(value)}</dd></div>)}</dl></section>}
     <Disabled.Provider value={!editable || busy}>{children(editable && !busy)}</Disabled.Provider>{editable && showSubmit && <button type="submit" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить'}</button>}{saved && <p role="status">Сохранено сервером</p>}
   </form>;
 }

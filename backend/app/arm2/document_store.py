@@ -3,6 +3,7 @@
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.arm2.contract_models import Contract, ContractRevision
 from app.arm2.counterparty_models import Counterparty
 from app.arm2.document_kind_models import DocumentKind
 from app.arm2.document_models import Document
@@ -25,12 +26,13 @@ PARENTS = {
     "CP": (Counterparty, Permission.ARM2_CP_VIEW, Permission.ARM2_CP_EDIT),
     "ORG": (Organization, Permission.ARM2_ORG_VIEW, Permission.ARM2_ORG_EDIT),
     "VEH": (Vehicle, Permission.ARM2_VEH_VIEW, Permission.ARM2_VEH_EDIT),
+    "CONTRACT": (Contract, Permission.ARM2_CONTRACT_VIEW, Permission.ARM2_CONTRACT_EDIT),
 }
 
 
 def parent_access(db, principal, parent_type, parent_id, *, edit=False):
     if parent_type not in PARENTS:
-        raise ValueError("Родитель документов должен быть CP, ORG или VEH")
+        raise ValueError("Выберите допустимую родительскую карточку документа")
     if not isinstance(principal, User) or type(principal.id) is not int:
         raise ObjectAuthorizationError("A persisted user is required")
     with db.no_autoflush:
@@ -70,6 +72,10 @@ def document_relations(db, current, values):
     ptype, pid = values["parent_type"], values["parent_id"]
     if current is not None and ptype != current.parent_type:
         raise ValueError("Перенос между разными типами родителей запрещён")
+    if current is not None and ptype == "CONTRACT" and current.parent_id != pid and db.scalar(
+        select(ContractRevision.id).where(ContractRevision.basis_document_id == current.id).limit(1)
+    ):
+        raise ObjectVersionConflictError("Документ используется как основание редакции договора")
     model = PARENTS[ptype][0]
     OBJECT_REGISTRY.require(ptype).validate_id(pid)
     if db.scalar(select(model.id).where(model.id == pid).with_for_update(read=True, key_share=True)) is None:

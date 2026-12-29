@@ -1,0 +1,226 @@
+"""Private input manifest for the one-time contract foundation import."""
+
+import hashlib
+import json
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError, model_validator
+
+from app.arm2.contract_calc import exact
+from app.arm2.document_file_storage import content_type, digest
+from app.arm2.ids import is_canonical_id
+
+HASH = r"^[0-9a-f]{64}$"
+KEY = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$"
+Digest = Annotated[StrictStr, Field(pattern=HASH)]
+Key = Annotated[StrictStr, Field(pattern=KEY)]
+Positive = Annotated[StrictInt, Field(gt=0)]
+Text = Annotated[StrictStr, Field(min_length=1, max_length=4000)]
+ExistingKind = Literal["CP", "ORG", "UNIT", "TERR", "CELL", "DOC-KIND", "METKA-WORK"]
+Actions = Literal["work", "contract", "revision", "document", "physical-work", "condition", "approve", "distribution",
+                  "approve-distribution"]
+
+
+class ManifestError(ValueError):
+    pass
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Evidence(StrictModel):
+    source: Key
+    sheet: Text
+    row: Positive
+
+
+class Source(StrictModel):
+    key: Key
+    sha256: Digest
+    file: Text
+
+
+class Existing(StrictModel):
+    key: Key
+    kind: ExistingKind
+    identifier: Key | Positive
+    witness: Text
+    witness_field: Literal["name", "inn", "symbol", "source_id", "code"] = "name"
+    expected_version: Positive | None = None
+    evidence: Evidence
+
+
+class Attachment(StrictModel):
+    key: Key
+    file: Text
+    sha256: Digest
+    evidence: Evidence
+
+
+class Reference(StrictModel):
+    ref: Key
+    value: Literal["id", "revision", "condition"] = "id"
+
+
+class Action(StrictModel):
+    key: Key
+    action: Actions
+    evidence: Evidence
+    parent: Key | None = None
+    references: dict[str, Reference] = Field(default_factory=dict)
+    values: dict[str, StrictStr | StrictInt | None] = Field(default_factory=dict)
+    child: dict[str, StrictStr | StrictInt | None] | None = None
+    operands: list[dict[str, StrictStr | StrictInt | None]] = Field(default_factory=list, max_length=100)
+    basis_ids: list[Key] = Field(default_factory=list, max_length=100)
+    items: list[dict[str, StrictStr | StrictInt | None]] = Field(default_factory=list, max_length=200)
+    attachments: list[Key] = Field(default_factory=list, max_length=32)
+    verified_signature: bool = False
+
+    @model_validator(mode="after")
+    def requirements(self):
+        if self.action in {"approve", "approve-distribution"} and (not self.parent or not self.verified_signature):
+            raise ValueError("Approval requires a witnessed signed basis")
+        if self.action == "document":
+            if not self.parent or not self.attachments or len(set(self.attachments)) != len(self.attachments):
+                raise ValueError("Document actions require unique originals")
+        elif self.attachments:
+            raise ValueError("Only document actions select originals")
+        if self.values.keys() & self.references.keys():
+            raise ValueError("References and literal values must be separate")
+        if self.action != "condition" and (self.child is not None or self.operands):
+            raise ValueError("Only a revision condition accepts a child or operands")
+        if self.action != "distribution" and (self.basis_ids or self.items):
+            raise ValueError("Only a distribution accepts bases or cell items")
+        return self
+
+
+class Expected(StrictModel):
+    key: Key
+    value: Text
+    evidence: Evidence
+
+
+class Manifest(StrictModel):
+    format: Literal["CONTRACT-FOUNDATION-01"]
+    target: Literal["arm2-issue101-test"]
+    base_sha: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{40}$")]
+    sources: list[Source] = Field(min_length=1, max_length=100)
+    reuse: list[Existing] = Field(max_length=1000)
+    attachments: list[Attachment] = Field(max_length=200)
+    actions: list[Action] = Field(min_length=1, max_length=2000)
+    control: list[Expected] = Field(max_length=5000)
+    unresolved: list[Evidence] = Field(max_length=3000)
+
+
+def _unique(values):
+    keys = set(values)
+    if len(keys) != len(values):
+        raise ManifestError("В пакете повторяется ключ")
+    return keys
+
+
+def _duplicates_as_errors(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ManifestError("В JSON повторяется поле")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(_):
+    raise ManifestError("Недопустимое число")
+
+
+def _verified_local(root, name, witness, *, maximum):
+    relative = Path(name)
+    if relative.is_absolute() or relative.drive or any(part in {"..", "."} for part in relative.parts):
+        raise ManifestError("Недопустимый путь к файлу пакета")
+    candidate = (root / relative).resolve()
+    if not candidate.is_relative_to(root) or not candidate.is_file():
+        raise ManifestError("Файл пакета отсутствует в приватном каталоге")
+    if not 0 < candidate.stat().st_size <= maximum or digest(candidate) != witness:
+        raise ManifestError("Размер или SHA-256 файла не соответствует манифесту")
+    return candidate
+
+
+def _links(manifest):
+    available = {}
+    for row in manifest.reuse:
+        if row.kind == "METKA-WORK":
+            valid = type(row.identifier) is int and 0 < row.identifier <= 2147483647
+        else:
+            valid = type(row.identifier) is str and is_canonical_id(row.kind, row.identifier)
+        if not valid:
+            raise ManifestError("Исходный идентификатор не соответствует виду существующей записи")
+        available[row.key] = row.kind
+    documents = set()
+    eligible = {entry.key for entry in manifest.attachments}
+    for action in manifest.actions:
+        if action.parent is not None and action.parent not in available:
+            raise ManifestError("В операции указан неизвестный или ещё недоступный родитель")
+        for field, reference in action.references.items():
+            if reference.ref not in available or (reference.value == "revision" and reference.ref not in documents):
+                raise ManifestError("Операция ссылается на отсутствующее основание или запись")
+            if reference.value == "condition" and available[reference.ref] != "condition":
+                raise ManifestError("Операция ссылается на отсутствующее условие редакции")
+            if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", field):
+                raise ManifestError("Некорректное поле предметной ссылки")
+        if not set(action.attachments) <= eligible:
+            raise ManifestError("Оригинал отсутствует в составе пакета")
+        if any(available.get(key) != "condition" for key in action.basis_ids):
+            raise ManifestError("В составе распределения отсутствует физический показатель")
+        for field, value in action.values.items():
+            if field.startswith("expected_") or field in {"state", "approved_at", "id", "version", "contract_id"}:
+                raise ManifestError("Импорт использует системное поле команды")
+            if field.endswith("_id") and value is not None:
+                raise ManifestError("Предметные ссылки задаются ссылкой на ключ пакета")
+        if action.action == "document":
+            documents.add(action.key)
+        available[action.key] = action.action
+
+
+def read_manifest(path: Path):
+    # The validated SHA refers to the exact private artifact, not reconstructed JSON.
+    try:
+        if path.stat().st_size > 16 * 1024 * 1024:
+            raise ManifestError("Манифест превышает допустимый размер")
+        data = path.read_bytes()
+        parsed = json.loads(data, object_pairs_hook=_duplicates_as_errors, parse_constant=_reject_json_constant)
+        manifest = Manifest.model_validate(parsed)
+    except (OSError, UnicodeError, json.JSONDecodeError, ValidationError):
+        raise ManifestError("Манифест не соответствует формату подготовки договоров") from None
+    _unique([row.key for row in [*manifest.reuse, *manifest.actions]])
+    sources = _unique([row.key for row in manifest.sources])
+    _unique([row.key for row in manifest.attachments])
+    _unique([row.key for row in manifest.control])
+    evidence = [row.evidence for row in [*manifest.reuse, *manifest.actions, *manifest.control, *manifest.attachments]]
+    if any(entry.source not in sources for entry in [*evidence, *manifest.unresolved]):
+        raise ManifestError("Ключ источника не найден в манифесте")
+    for item in manifest.control:
+        exact(item.value)
+    _links(manifest)
+    root = path.parent.resolve()
+    try:
+        for source in manifest.sources:
+            _verified_local(root, source.file, source.sha256, maximum=256 * 1024 * 1024)
+        for attachment in manifest.attachments:
+            candidate = _verified_local(root, attachment.file, attachment.sha256, maximum=32 * 1024 * 1024)
+            content_type(candidate)
+    except OSError:
+        raise ManifestError("Не удалось прочитать файл приватного пакета") from None
+    return manifest, hashlib.sha256(data).hexdigest()
+
+
+def dry_run(path):
+    manifest, fingerprint = read_manifest(path)
+    return {
+        "manifest_sha256": fingerprint, "input_check": "OPEN" if manifest.unresolved else "CHECKED",
+        "actions": dict(sorted(Counter(action.action for action in manifest.actions).items())),
+        "existing": len(manifest.reuse), "attachments": len(manifest.attachments),
+        "control": len(manifest.control), "open_evidence": len(manifest.unresolved),
+    }

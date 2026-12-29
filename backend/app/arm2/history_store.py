@@ -1,5 +1,6 @@
 from collections.abc import Mapping
 from datetime import date, datetime
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -182,7 +183,8 @@ def append_history_event(
         ),
         version_before=version_before,
         version_after=version_after,
-        changes={field: {side: value.isoformat() if isinstance(value, (date, datetime)) else value
+        changes={field: {side: value.isoformat() if isinstance(value, (date, datetime))
+                          else format(value, "f") if isinstance(value, Decimal) else value
                          for side, value in change.items()} for field, change in cleaned_changes.items()},
         related_objects=_validate_related_objects(related_objects),
     )

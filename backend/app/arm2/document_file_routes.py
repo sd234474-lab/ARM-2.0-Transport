@@ -39,7 +39,7 @@ from app.auth import CurrentUser, Db
 from app.schemas import StrictModel
 
 router = APIRouter()
-Token = Literal["cp", "org", "veh"]
+Token = Literal["cp", "org", "veh", "contract"]
 base = "/{parent_type}/{parent_id}/documents/{document_id}"
 
 

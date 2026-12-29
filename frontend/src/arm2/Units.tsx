@@ -11,11 +11,15 @@ import { useDraftCache, useDraftGuard } from './useDraftGuard';
 interface FormField {
   key: string;
   label: string;
+  options?: {value: string; label: string}[];
 }
 const name: FormField = {key: 'name', label: 'Наименование'};
 const symbol: FormField = {key: 'symbol', label: 'Обозначение'};
 const factor: FormField = {key: 'factor', label: 'Коэффициент к базовой единице'};
 const groupName: FormField = {key: 'name', label: 'Наименование группы'};
+const archiveState: FormField = {key: 'archive_state', label: 'Состояние', options: [
+  {value: 'ACTIVE', label: 'Действует'}, {value: 'ARCHIVED', label: 'В архиве'},
+]};
 const empty: RecordData = {id: '', version: 0, name: ''};
 const baseFields: FormField[] = [
   {key: 'base_name', label: 'Наименование базовой единицы'},
@@ -33,25 +37,27 @@ export default function Units({editable}: {editable: boolean}) {
 }
 
 function Directory({editable}: {editable: boolean}) {
-  const result = useLoad(signal => detail<MeasurementGroup[]>(unitGroups, signal), []);
+  const [includeArchive, setIncludeArchive] = useState(false);
+  const result = useLoad(signal => detail<MeasurementGroup[]>(unitGroups + (includeArchive ? '?include_archive=true' : ''), signal), [includeArchive]);
   return <>
     <CatalogHeader title="Единицы измерения">
       {editable && <Link className="arm2-create" to={unitsPath + '/new'}>+ Новая группа</Link>}
     </CatalogHeader>
+    <label><input type="checkbox" checked={includeArchive} onChange={event => setIncludeArchive(event.target.checked)}/> Показать архив</label>
     <ErrorMessage error={result.error} retry={result.reload}/>
     {result.loading && <p role="status">Загружаем справочник…</p>}
     {result.data?.length === 0 && <p>Групп пока нет.</p>}
     {result.data?.map(group => <details className="arm2-unit-group" key={group.id} open>
-      <summary><strong>{group.name}</strong></summary>
+      <summary><strong>{group.name}</strong>{group.archive_state === 'ARCHIVED' && ' · Архив'}</summary>
       <div className="arm2-actions">
         <Link to={unitsPath + '/' + group.id}>Открыть группу</Link>
-        {editable && <Link to={unitsPath + '/' + group.id + '/new'}>Добавить единицу</Link>}
+        {editable && group.archive_state !== 'ARCHIVED' && <Link to={unitsPath + '/' + group.id + '/new'}>Добавить единицу</Link>}
       </div>
       <div className="arm2-table arm2-catalog-table">
         <table aria-label={group.name}>
           <thead><tr><th>Наименование</th><th>Обозначение</th><th>Коэффициент</th><th>Роль</th></tr></thead>
           <tbody>{group.units.map(unit => <CatalogRow key={unit.id}>
-            <td><Link to={unitsPath + '/' + unit.id}>{unit.name}</Link></td>
+            <td><Link to={unitsPath + '/' + unit.id}>{unit.name}</Link>{unit.archive_state === 'ARCHIVED' && ' · Архив'}</td>
             <td>{unit.symbol}</td><td>{unit.factor}</td><td>{unit.is_base && <strong>Базовая</strong>}</td>
           </CatalogRow>)}</tbody>
         </table>
@@ -84,9 +90,13 @@ function ExistingGroup({id, editable}: {id: string; editable: boolean}) {
   const {units, ...record} = group;
   const base = units.find(unit => unit.id === group.base_unit_id);
   return <Editor key={resource} kind="UNIT-GRP" title={group.name} editable={editable} resource={resource}
-    fields={[groupName]} original={record} reload={result.reload}
+    fields={record.archive_state ? [groupName, archiveState] : [groupName]} original={record} reload={result.reload}
     information={base && <p>Базовая единица: <Link to={unitsPath + '/' + base.id}>{base.name} · {base.symbol}</Link> · 1</p>}
-    persist={(values, version) => save(resource, {...values, expected_version: version}, true)}/>;
+    persist={(values, version, current) => {
+      const {archive_state, ...fields} = values;
+      return save(resource, {...fields, expected_version: version,
+        ...(archive_state !== current.archive_state ? {archive_state} : {})}, true);
+    }}/>;
 }
 
 function UnitCard({editable, creating = false}: {editable: boolean; creating?: boolean}) {
@@ -111,15 +121,16 @@ function ExistingUnit({id, editable}: {id: string; editable: boolean}) {
   const unit = result.data;
   if (!unit) return <Loading status={result}/>;
   return <Editor kind="UNIT" title={unit.name} editable={editable} resource={resource}
-    fields={unit.is_base ? [name, symbol] : [name, symbol, factor]}
+    fields={unit.is_base ? [name, symbol] : [name, symbol, factor, ...(unit.archive_state ? [archiveState] : [])]}
     original={unit} reload={result.reload} information={<>
       <p>Группа: <Link to={unitsPath + '/' + unit.group_id}>{unit.group_name}</Link></p>
       {unit.is_base && <p>Базовая единица · коэффициент 1</p>}
     </>}
     persist={(values, version, current) => {
-      const {factor: coefficient, ...fields} = values;
+      const {factor: coefficient, archive_state, ...fields} = values;
       const body: Record<string, Scalar> = {...fields, expected_version: version};
       if (coefficient !== undefined && coefficient !== current.factor) body.factor = coefficient;
+      if (archive_state !== undefined && archive_state !== current.archive_state) body.archive_state = archive_state;
       return save(resource, body, true);
     }}/>;
 }
@@ -177,9 +188,9 @@ function Editor({kind, title, editable, resource, fields, original, information,
         const updated = {...current, ...saved};
         setEditor({current: updated, draft: values(updated)});
       }}>
-      {() => <div className="arm2-grid">{fields.map(({key, label}) =>
-        <Field key={key} field={key} label={label} required value={draft[key]}
-          change={value => setEditor({current, draft: {...draft, [key]: String(value ?? '')}})}/>)}</div>}
+      {canEdit => <fieldset disabled={!canEdit} className="arm2-grid">{fields.map(({key, label, options}) =>
+        <Field key={key} field={key} label={label} required value={draft[key]} options={options}
+          change={value => setEditor({current, draft: {...draft, [key]: String(value ?? '')}})}/>)}</fieldset>}
     </SaveForm>
     {history && current.id && <History type={kind} id={current.id}/>}
   </article>;

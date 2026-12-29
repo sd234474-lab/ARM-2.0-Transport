@@ -101,7 +101,7 @@ def test_archive_and_common_del_keep_external_district_and_history(directory):
     assert not alone["can_execute"]
     assert any(dep.get("object_id") == cell["id"] and dep["blocking"] for dep in alone["dependencies"])
     mark(client, "CELL", cell["id"])
-    assert preview(client, ("TERR", area["id"]), ("CELL", cell["id"]))["can_execute"]
+    assert not preview(client, ("TERR", area["id"]), ("CELL", cell["id"]))["can_execute"]
     db.execute(text("CREATE TABLE test_unknown_geo (id text REFERENCES arm2_cells(id))"))
     db.commit()
     assert client.post("/api/arm2/deletion/preview", json={"objects": [
@@ -109,14 +109,14 @@ def test_archive_and_common_del_keep_external_district_and_history(directory):
     db.execute(text("DROP TABLE test_unknown_geo"))
     db.commit()
     combined = preview(client, ("TERR", area["id"]), ("CELL", cell["id"]))
-    assert combined["can_execute"]
-    ok(execute(client, combined["id"]))
-    assert client.get(url("TERR", area)).status_code == 404
-    assert client.get(url("CELL", cell)).status_code == 404
+    assert not combined["can_execute"]
+    assert execute(client, combined["id"]).status_code == 409
+    assert ok(client.get(url("TERR", area)))["id"] == area["id"]
+    assert ok(client.get(url("CELL", cell)))["id"] == cell["id"]
     assert db.get(District, 14) is not None
-    assert db.scalar(select(func.count()).select_from(CellTerritoryPeriod)) == 0
-    assert db.scalar(select(func.count()).select_from(TerritoryDistrictPeriod)) == 0
-    assert db.scalar(select(func.count()).select_from(HistoryEvent).where(HistoryEvent.object_type == "CELL")) == 4
+    assert db.scalar(select(func.count()).select_from(CellTerritoryPeriod)) == 1
+    assert db.scalar(select(func.count()).select_from(TerritoryDistrictPeriod)) == 1
+    assert db.scalar(select(func.count()).select_from(HistoryEvent).where(HistoryEvent.object_type == "CELL")) == 3
 
 
 def test_concurrent_assignments_and_boundary(directory):
@@ -194,12 +194,13 @@ def test_seed_conflict_and_save_failure_are_atomic(directory, monkeypatch):
     with Path(__file__).parents[1].joinpath("app", "arm2", "territory_seed.json").open(encoding="utf-8") as source:
         _, *seed = json.load(source)
     add_districts(db, sorted(row[6] for row in seed if row[0] == "DISTRICT_LINK"))
-    occupied = add(client, "TERR", "Существующая территория", district_ids=[14])
+    occupied = ok(client.post(BASE + "/TERR", json={
+        "name": "Существующая территория", "valid_from": "2026-10-01", "district_ids": [14],
+    }), 201)
     assert client.post(BASE + "/seed").status_code == 409
     assert db.scalar(select(func.count()).select_from(Territory)) == 1
     assert db.scalar(select(func.count()).select_from(Cell)) == 0
-    mark(client, "TERR", occupied["id"])
-    ok(execute(client, preview(client, ("TERR", occupied["id"]))["id"]))
+    ok(update(client, "TERR", occupied, state="ARCHIVED", valid_to=DAY, effective=DAY, confirmed=True))
     persist = territory_seed.store.create
 
     def interrupt(db, user, kind, values, links, **kwargs):
@@ -210,8 +211,9 @@ def test_seed_conflict_and_save_failure_are_atomic(directory, monkeypatch):
     with monkeypatch.context() as failed:
         failed.setattr(territory_seed.store, "create", interrupt)
         assert client.post(BASE + "/seed").status_code == 422
-    for model in (Territory, Cell, CellTerritoryPeriod, TerritoryDistrictPeriod, CellWialonPeriod):
-        assert db.scalar(select(func.count()).select_from(model)) == 0
+    for model, count in ((Territory, 1), (Cell, 0), (CellTerritoryPeriod, 0), (TerritoryDistrictPeriod, 1),
+                         (CellWialonPeriod, 0)):
+        assert db.scalar(select(func.count()).select_from(model)) == count
     assert db.scalar(select(func.count()).select_from(HistoryEvent)
                      .where(HistoryEvent.source == "arm2-geography-seed")) == 0
     assert ok(client.post(BASE + "/seed"))["created"] == 101

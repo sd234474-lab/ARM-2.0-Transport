@@ -13,7 +13,8 @@ const groupId = 'UNIT-GRP-000001';
 const baseId = 'UNIT-000001';
 const unitId = 'UNIT-000006';
 const base: MeasurementUnit = {id: baseId, name: 'Квадратный метр', group_id: groupId,
-  group_name: 'Площадь', symbol: 'м²', version: 1, factor: '1', is_base: true};
+  group_name: 'Площадь', symbol: 'м²', version: 1, factor: '1', is_base: true,
+  archive_state: 'ACTIVE', group_archive_state: 'ACTIVE'};
 const hectare: MeasurementUnit = {...base, id: unitId, name: 'Гектар', symbol: 'га', factor: '10000', is_base: false};
 
 let element: HTMLDivElement, root: ReturnType<typeof createRoot>, group: MeasurementGroup;

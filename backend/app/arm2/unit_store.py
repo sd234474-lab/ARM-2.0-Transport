@@ -35,6 +35,12 @@ def _required_text(value: str, message: str) -> str:
     return value
 
 
+def _archive_state(value: str) -> str:
+    if value not in {"ACTIVE", "ARCHIVED"}:
+        raise ValueError("Выберите допустимое состояние архива")
+    return value
+
+
 def _factor(value: str) -> str:
     try:
         number = Decimal(value.strip().replace(",", "."))
@@ -67,6 +73,10 @@ def _unit_reference(db: Session, current: Unit | None, values: dict) -> tuple[Ob
     group = db.scalar(select(UnitGroup).where(UnitGroup.id == group_id).with_for_update(read=True, key_share=True))
     if group is None:
         raise ObjectNotFoundError("Группа единиц измерения не найдена")
+    if current is None and group.archive_state != "ACTIVE":
+        raise ValueError("Добавление единиц возможно только в действующую группу")
+    if current is not None and current.id == group.base_unit_id and values["archive_state"] != "ACTIVE":
+        raise ValueError("Базовая единица архивируется вместе с группой")
     if current is not None and Decimal(values["factor"]) != current.coefficient:
         if current.id == group.base_unit_id:
             raise ValueError("Коэффициент базовой единицы всегда равен 1")
@@ -77,16 +87,18 @@ def _unit_reference(db: Session, current: Unit | None, values: dict) -> tuple[Ob
 
 def _is_used(db: Session, unit: Unit) -> bool:
     from app.arm2 import deletion_relations as relations
+    from app.arm2.deletion_history import historical_incoming
 
     models = relations.registered_models(relations.deletion_policies())
     return next(relations.incoming_foreign_keys(db, [unit], models), None) is not None or any(
         not reference.retired for reference in relations.incoming_logical(db, [unit])
-    )
+    ) or historical_incoming(db, "UNIT", unit.id)
 
 
 class GroupAdapter:
     def normalize(self, values):
-        return {**values, "name": _required_text(values["name"], "Укажите наименование группы")}
+        return {**values, "name": _required_text(values["name"], "Укажите наименование группы"),
+                "archive_state": _archive_state(values["archive_state"])}
 
     def create_record(self, db, values):
         record = UnitGroup(id=next_id(db, "UNIT-GRP"), version=1, **values)
@@ -99,6 +111,7 @@ class GroupAdapter:
 
     def apply(self, record, values):
         record.name = values["name"]
+        record.archive_state = values["archive_state"]
 
 
 class UnitAdapter:
@@ -108,6 +121,7 @@ class UnitAdapter:
             "name": _required_text(values["name"], "Укажите наименование единицы"),
             "symbol": _required_text(values["symbol"], "Укажите обозначение единицы"),
             "factor": _factor(values["factor"]),
+            "archive_state": _archive_state(values["archive_state"]),
         }
 
     def create_record(self, db, values):
@@ -129,6 +143,7 @@ class UnitAdapter:
         record.name = values["name"]
         record.symbol = values["symbol"]
         record.factor = values["factor"]
+        record.archive_state = values["archive_state"]
 
 
 GROUP_ADAPTER = GroupAdapter()
@@ -150,24 +165,30 @@ def create_group(db: Session, user: User, name: str, base_name: str, base_symbol
         base_id = next_id(db, "UNIT")
         group = create_object(
             db, object_type="UNIT-GRP", principal=user, context=context,
-            values={"name": name, "base_unit_id": base_id},
+            values={"name": name, "base_unit_id": base_id, "archive_state": "ACTIVE"},
         ).record
         base = create_object(
             db, object_type="UNIT", principal=user, context=context,
-            values={"name": base_name, "symbol": base_symbol, "group_id": group.id, "factor": "1"},
+            values={"name": base_name, "symbol": base_symbol, "group_id": group.id, "factor": "1",
+                    "archive_state": "ACTIVE"},
         ).record
     return group, base
 
 
 def create_unit(db: Session, user: User, group_id: str, values: dict) -> Unit:
     return create_object(
-        db, object_type="UNIT", principal=user, context=_context(user), values={**values, "group_id": group_id},
+        db, object_type="UNIT", principal=user, context=_context(user),
+        values={**values, "group_id": group_id, "archive_state": "ACTIVE"},
     ).record
 
 
-def rename_group(db: Session, user: User, group_id: str, expected_version: int, name: str) -> UnitGroup:
+def rename_group(db: Session, user: User, group_id: str, expected_version: int, name: str, *,
+                 archive_state: str | None = None) -> UnitGroup:
+    values = {"name": name}
+    if archive_state is not None:
+        values["archive_state"] = archive_state
     return update_object(
-        db, object_type="UNIT-GRP", object_id=group_id, expected_version=expected_version, values={"name": name},
+        db, object_type="UNIT-GRP", object_id=group_id, expected_version=expected_version, values=values,
         principal=user, context=_context(user), partial=True,
     ).record
 

@@ -4,6 +4,17 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 _NEXT_VALUE = {
+    "WORK": text("SELECT nextval('arm2_work_id_seq')"),
+    "CONTRACT": text("SELECT nextval('arm2_contract_id_seq')"),
+    "CONTRACT-REV": text("SELECT nextval('arm2_contract_rev_id_seq')"),
+    "CONTRACT-STAGE": text("SELECT nextval('arm2_contract_stage_id_seq')"),
+    "CONTRACT-AREA": text("SELECT nextval('arm2_contract_area_id_seq')"),
+    "CONTRACT-OP": text("SELECT nextval('arm2_contract_op_id_seq')"),
+    "CONTRACT-OP-VALUE": text("SELECT nextval('arm2_contract_op_value_id_seq')"),
+    "CONTRACT-RC": text("SELECT nextval('arm2_contract_rc_id_seq')"),
+    "CONTRACT-ALLOC": text("SELECT nextval('arm2_contract_alloc_id_seq')"),
+    "CONTRACT-CELL-VER": text("SELECT nextval('arm2_contract_cell_ver_id_seq')"),
+    "CONTRACT-CELL-ITEM": text("SELECT nextval('arm2_contract_cell_item_id_seq')"),
     "TERR": text("SELECT nextval('arm2_terr_id_seq')"),
     "CELL": text("SELECT nextval('arm2_cell_id_seq')"),
     "UNIT": text("SELECT nextval('arm2_unit_id_seq')"),

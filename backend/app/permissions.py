@@ -39,6 +39,11 @@ class Permission(StrEnum):
     ARM2_TERR_VIEW = "arm2_terr_view"
     ARM2_TERR_EDIT = "arm2_terr_edit"
     ARM2_TERR_IMPORT = "arm2_terr_import"
+    ARM2_WORK_VIEW = "arm2_work_view"
+    ARM2_WORK_EDIT = "arm2_work_edit"
+    ARM2_CONTRACT_VIEW = "arm2_contract_view"
+    ARM2_CONTRACT_EDIT = "arm2_contract_edit"
+    ARM2_CONTRACT_APPROVE = "arm2_contract_approve"
     ARM2_DOCUMENT_VIEW = "arm2_document_view"
     ARM2_DOCUMENT_EDIT = "arm2_document_edit"
     ARM2_DELETE_MARK = "arm2_delete_mark"
@@ -46,6 +51,14 @@ class Permission(StrEnum):
 
 
 PERMISSIONS = {
+    Permission.ARM2_WORK_VIEW: ("Просмотр видов работ АРМ 2.0", "АРМ 2.0", ()),
+    Permission.ARM2_WORK_EDIT: ("Редактирование видов работ АРМ 2.0", "АРМ 2.0", (Permission.ARM2_WORK_VIEW,)),
+    Permission.ARM2_CONTRACT_VIEW: ("Просмотр договоров АРМ 2.0", "АРМ 2.0", ()),
+    Permission.ARM2_CONTRACT_EDIT: ("Редактирование договоров АРМ 2.0", "АРМ 2.0", (Permission.ARM2_CONTRACT_VIEW,)),
+    Permission.ARM2_CONTRACT_APPROVE: (
+        "Утверждение редакций договоров АРМ 2.0", "АРМ 2.0",
+        (Permission.ARM2_CONTRACT_VIEW, Permission.ARM2_CONTRACT_EDIT),
+    ),
     Permission.ARM2_TERR_VIEW: ("Просмотр территорий АРМ 2.0", "АРМ 2.0", ()),
     Permission.ARM2_TERR_EDIT: ("Редактирование территорий АРМ 2.0", "АРМ 2.0", (Permission.ARM2_TERR_VIEW,)),
     Permission.ARM2_TERR_IMPORT: (
