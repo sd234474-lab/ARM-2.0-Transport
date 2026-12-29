@@ -160,7 +160,9 @@ function ContractEditor({initial, can, reload}: {initial: Contract; can: Can; re
     {documentTab ? <Documents parentType="CONTRACT" parentId={original.id} can={can}/> : revisionTab ?
       <ContractRevisions base={resource} version={initial.version} documents={doc}
         editable={editAllowed(can) && initial.archive_state === 'ACTIVE'} approve={can('arm2_contract_approve')}
-        changed={reload}/> : section && initial.id ? <ContractBreakdown key={section} base={resource} section={section}/> : <SaveForm
+        changed={reload}/> : section && initial.id ? <ContractBreakdown key={section} base={resource} section={section}
+          contractVersion={initial.version} can={can} changed={reload}
+          editable={editAllowed(can) && initial.kind === 'MK' && initial.archive_state === 'ACTIVE'}/> : <SaveForm
       resource={resource} original={original} allowed={editAllowed(can)}
       reload={() => {clear(); guard.current = false; reload();}} submit={async () => {
         const keys = [...Object.keys(fields), 'kind', 'archive_state', 'customer_cp_id', 'customer_org_id', 'contractor_cp_id', 'contractor_org_id'];

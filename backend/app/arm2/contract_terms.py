@@ -281,6 +281,7 @@ def _subcontract_totals(db, contract, revision, day, terms, allocations, stage_t
     link_by_id = {row.id: row for row in db.scalars(select(model.ContractAllocation).where(
         model.ContractAllocation.id.in_([a.allocation_id for a in allocations]),
     ))}
+    result = {}
     for row in terms:
         source = sources.get(row.source_mk_term_id)
         owner = rc_by_id[row.rc_id]
@@ -311,6 +312,8 @@ def _subcontract_totals(db, contract, revision, day, terms, allocations, stage_t
         if stage_key not in stage_totals:
             raise ValueError("Субподрядная строка действует вне своего этапа")
         stage_totals[stage_key] += amount
+        result[row.id] = (assigned, exact(row.tariff), amount)
+    return result
 
 
 def _transferred(db, contract, revision, day, source, selected, now):
@@ -339,7 +342,7 @@ def snapshot_math(row):
     return {col.key: getattr(row, col.key) for col in row.__table__.columns}
 
 
-def preview_revision(db, contract, revision, *, now):
+def preview_revision(db, contract, revision, *, now, include_details=False):
     if revision.effective_from is None:
         raise ValueError("Укажите дату применимости редакции")
     if contract.service_from is None or contract.service_to is None:
@@ -376,8 +379,11 @@ def preview_revision(db, contract, revision, *, now):
                 if stage_for[row.rc_id] not in stages:
                     raise ValueError("Расчётная строка действует вне своего этапа")
                 totals[stage_for[row.rc_id]] += result.amount
+                active_rates[row.id] = (result.volume, exact(row.tariff), result.amount)
         else:
-            _subcontract_totals(db, contract, revision, day, terms, picked["allocations"], totals, stage_for, now)
+            active_rates.update(_subcontract_totals(
+                db, contract, revision, day, terms, picked["allocations"], totals, stage_for, now,
+            ))
         for key, row in stages.items():
             total = half_up(totals[key], 2)
             if total != exact(row.approved_amount):
@@ -385,6 +391,8 @@ def preview_revision(db, contract, revision, *, now):
             if key in active_stages and active_stages[key] != total:
                 raise ValueError("Изменение суммы этапа требует отдельного документального подтверждения")
             active_stages[key] = total
-        active_rates.update({row.id: row for row in terms})
-    return {"total": half_up(sum(active_stages.values(), Fraction(0)), 2),
-            "stage_count": len(active_stages), "rate_count": len(active_rates)}
+    response = {"total": half_up(sum(active_stages.values(), Fraction(0)), 2),
+                "stage_count": len(active_stages), "rate_count": len(active_rates)}
+    if include_details:
+        response.update(rates=active_rates, stages=active_stages)
+    return response

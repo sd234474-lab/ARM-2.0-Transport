@@ -46,7 +46,9 @@ def _records(db, contract, version):
                 or area.territory_id != version.territory_id or value.value is None or value.area_id in areas):
             raise ValueError("Показатель или область исходного объёма не соответствует распределению")
         areas.add(value.area_id)
-        segments = applicable_period(conditions, version.op_id, period, datetime.now(UTC).date(), area=value.area_id)
+        known_at = version.approved_at or datetime.now(UTC)
+        segments = applicable_period(conditions, version.op_id, period, known_at.date(), area=value.area_id,
+                                     known_at=known_at)
         if any(condition.id != value.id for _, condition in segments):
             raise ValueError("Исходный показатель применим только к части периода распределения")
     return period, sum((exact(row.value) for row in amounts), Fraction(0))

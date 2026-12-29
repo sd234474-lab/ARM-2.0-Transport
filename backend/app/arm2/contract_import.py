@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid5
@@ -11,8 +12,17 @@ from sqlalchemy import func, select, text
 
 from app.arm2 import contract_cells, contract_store
 from app.arm2 import document_file_storage as files
+from app.arm2.contract_calc import exact
 from app.arm2.contract_input import ManifestError, _verified_local, dry_run, read_manifest
-from app.arm2.contract_models import Contract, ContractImportReceipt, ContractRevision
+from app.arm2.contract_models import (
+    Contract,
+    ContractImportReceipt,
+    ContractOpValue,
+    ContractRevision,
+    RateTerms,
+    StageTerms,
+)
+from app.arm2.contract_terms import preview_revision
 from app.arm2.deletion_relations import deletion_policies, lock_writes, registered_models
 from app.arm2.document_file_models import DocumentFile
 from app.arm2.document_file_store import publish_prepared_revision_in_transaction
@@ -208,7 +218,7 @@ def _execute(db, manifest, user, index, root, ledger):
 def apply_manifest(db, path: Path, principal_id: int, *, project: str, image_sha: str, expected_sha: str):
     """Call only from the isolated target with independently verified runtime labels."""
     manifest, fingerprint = read_manifest(path)
-    if manifest.unresolved:
+    if manifest.unresolved or any(row.subject is None for row in manifest.control):
         raise ManifestError("В пакете остались неподтверждённые обязательные данные")
     _scope(db, manifest, project=project, image_sha=image_sha, expected_sha=expected_sha)
     user = db.get(User, principal_id, populate_existing=True)
@@ -251,27 +261,107 @@ def apply_manifest(db, path: Path, principal_id: int, *, project: str, image_sha
     return {**result, "replayed": False}
 
 
+def reconcile_manifest(db, path, *, project, image_sha, expected_sha):
+    """Reopen the persisted data and compare each independent control value once."""
+    manifest, fingerprint = read_manifest(path)
+    _scope(db, manifest, project=project, image_sha=image_sha, expected_sha=expected_sha)
+    receipt = db.get(ContractImportReceipt, manifest.target)
+    if receipt is None or receipt.manifest_sha256 != fingerprint:
+        raise ManifestError("Сохранённый пакет не совпадает с проверяемым манифестом")
+    values = {}
+    summary = {}
+    now = datetime.now(UTC)
+
+    def calculated(revision):
+        if revision is None or revision.state not in {"APPROVED", "HISTORICAL"}:
+            raise ManifestError("Нет подтверждённой редакции для сверки суммы")
+        if revision.id not in summary:
+            contract = db.get(Contract, revision.contract_id)
+            summary[revision.id] = preview_revision(db, contract, revision, now=now, include_details=True)
+        return summary[revision.id]
+
+    def measure(entry):
+        returned = receipt.result["map"][entry.subject]
+        identity = returned["id"]
+        if entry.measure in {"revision_total", "contract_total"}:
+            if entry.measure == "contract_total":
+                latest = db.scalar(select(ContractRevision).where(
+                    ContractRevision.contract_id == identity, ContractRevision.state == "APPROVED",
+                ).order_by(ContractRevision.approved_at.desc()).limit(1))
+            else:
+                latest = db.get(ContractRevision, identity)
+            return calculated(latest)["total"]
+        if entry.measure in {"rate_volume", "rate_tariff", "rate_cost"}:
+            row = db.get(RateTerms, returned["condition"])
+            position = {"rate_volume": 0, "rate_tariff": 1, "rate_cost": 2}[entry.measure]
+            return calculated(db.get(ContractRevision, row.revision_id))["rates"][row.id][position]
+        if entry.measure == "stage_amount":
+            row = db.get(StageTerms, returned["condition"])
+            return calculated(db.get(ContractRevision, row.revision_id))["stages"][row.stage_id]
+        if entry.measure == "op_value":
+            row = db.get(ContractOpValue, returned["condition"])
+            return exact(row.value)
+        version = contract_store.get(db, "CONTRACT-CELL-VER", identity)
+        if identity not in values:
+            contract = db.get(Contract, version.contract_id)
+            values[identity] = contract_cells.projection(db, contract, version)
+        return values[identity]["basis" if entry.measure == "cell_basis" else "remaining"]
+
+    def canonical(number):
+        return str(number.numerator) if number.denominator == 1 else f"{number.numerator}/{number.denominator}"
+
+    checks = []
+    for entry in manifest.control:
+        expected = exact(entry.value)
+        status = "PASS"
+        actual = delta = None
+        try:
+            result = measure(entry)
+            actual, delta = canonical(result), canonical(result - expected)
+            if result != expected:
+                status = "DIFFERENCE"
+        except (AttributeError, KeyError, ValueError):
+            status = "UNVERIFIED"
+        checks.append({"key": entry.key, "expected": canonical(expected), "actual": actual, "delta": delta,
+                       "status": status, "evidence": entry.evidence.model_dump()})
+    return {"manifest_sha256": fingerprint, "checks": checks}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Подготовка приватного пакета CONTRACT-FOUNDATION-01")
     parser.add_argument("manifest", type=Path)
-    parser.add_argument("--apply", action="store_true")
+    phases = parser.add_mutually_exclusive_group()
+    phases.add_argument("--apply", action="store_true")
+    phases.add_argument("--reconcile", action="store_true")
     parser.add_argument("--principal", type=int)
+    parser.add_argument("--report", type=Path)
     parser.add_argument("--project")
     parser.add_argument("--image-sha")
     parser.add_argument("--expected-sha")
     args = parser.parse_args(argv)
     try:
-        if args.apply:
-            if not all((args.principal, args.project, args.image_sha, args.expected_sha)):
+        if args.apply or args.reconcile:
+            if not all((args.project, args.image_sha, args.expected_sha)) or args.apply and not args.principal:
                 raise ManifestError("Для записи требуются проверенные параметры целевого контура и исполнитель")
             from sqlalchemy.orm import Session
 
             from app.db import engine
 
             with Session(engine()) as db:
-                report = apply_manifest(db, args.manifest, args.principal,
-                    project=args.project, image_sha=args.image_sha, expected_sha=args.expected_sha)
-                report.pop("map")
+                params = {"project": args.project, "image_sha": args.image_sha, "expected_sha": args.expected_sha}
+                if args.apply:
+                    report = apply_manifest(db, args.manifest, args.principal, **params)
+                    report.pop("map")
+                else:
+                    if args.report is None:
+                        raise ManifestError("Укажите приватный новый файл результата сверки")
+                    report = reconcile_manifest(db, args.manifest, **params)
+                    with os.fdopen(os.open(args.report, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600),
+                                   "w", encoding="utf-8") as handle:
+                        json.dump(report, handle, ensure_ascii=False)
+                    total = len(report["checks"])
+                    passed = sum(row["status"] == "PASS" for row in report["checks"])
+                    report = {"manifest_sha256": report["manifest_sha256"], "total": total, "passed": passed}
         else:
             report = dry_run(args.manifest)
     except (ManifestError, ObjectAuthorizationError) as error:
@@ -279,7 +369,8 @@ def main(argv=None):
     except Exception:
         parser.exit(2, message="Операция остановлена. Сведения приватного пакета сохранены для проверки.\n")
     print(json.dumps(report, ensure_ascii=False))
+    return 1 if args.reconcile and report["passed"] != report["total"] else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

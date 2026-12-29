@@ -19,6 +19,14 @@ _FIELDS = {
        for kind, cls in MODELS.items()},
 }
 _FIELDS["CONTRACT-REV"]["basis_document_revision_id"] = "DOCUMENT-REV"
+_FIELDS["CONTRACT-CELL-VER"]["basis_ids"] = "CONTRACT-OP-VALUE"
+_TERMS = {
+    "stages": {"stage_id": "CONTRACT-STAGE"},
+    "areas": {"area_id": "CONTRACT-AREA"},
+    "rates": {"rc_id": "CONTRACT-RC", "work_id": "WORK", "unit_id": "UNIT", "area_id": "CONTRACT-AREA"},
+    "allocations": {"allocation_id": "CONTRACT-ALLOC", "area_id": "CONTRACT-AREA"},
+}
+_OPERANDS = {"op_id": "CONTRACT-OP", "rc_id": "CONTRACT-RC", "area_id": "CONTRACT-AREA"}
 
 
 def _was_set(value):
@@ -26,6 +34,8 @@ def _was_set(value):
 
 
 def _matches(kind, field, target, value):
+    if field == "basis_ids":
+        return isinstance(value, list) and kind == target[0] and target[1] in value
     if field == "territory_timeline":
         return isinstance(value, list) and any(
             isinstance(link, dict) and (kind, link.get("territory_id")) == target for link in value
@@ -39,12 +49,29 @@ def _incoming_filters(target):
         for field, referenced_type in fields.items():
             if referenced_type != kind:
                 continue
-            value = [{"territory_id": identifier}] if field == "territory_timeline" else identifier
+            value = ([{"territory_id": identifier}] if field == "territory_timeline"
+                     else [identifier] if field == "basis_ids" else identifier)
             conditions = [HistoryEvent.changes.contains({field: {side: value}}) for side in ("before", "after")]
             conditions.append(HistoryEvent.related_objects.contains([
                 {"object_type": kind, "object_id": identifier, "relation": field},
             ]))
             yield and_(HistoryEvent.object_type == source_type, or_(*conditions))
+    for group, fields in _TERMS.items():
+        patterns = [{"group": group, field: identifier} for field, referenced in fields.items() if referenced == kind]
+        if group == "rates":
+            patterns.extend({"group": group, "operands": [{field: identifier}]}
+                            for field, referenced in _OPERANDS.items() if referenced == kind)
+        if patterns:
+            yield and_(HistoryEvent.object_type == "CONTRACT-REV", or_(*[
+                HistoryEvent.changes.contains({"authored_conditions": {side: [pattern]}})
+                for side in ("before", "after") for pattern in patterns
+            ]))
+    if kind == "CONTRACT":
+        yield and_(HistoryEvent.object_type == "DOCUMENT", or_(*[
+            HistoryEvent.related_objects.contains([{
+                "relation": relation, "object_type": kind, "object_id": identifier,
+            }]) for relation in ("document_parent", "document_parent_from", "document_parent_to")
+        ]))
 
 
 def historical_incoming(db, kind, identifier):
@@ -66,6 +93,19 @@ def _entries(db, target):
         ).order_by(HistoryEvent.event_id).execution_options(yield_per=100))
 
 
+def _condition_references(value):
+    if isinstance(value, list):
+        for item in value:
+            if not isinstance(item, dict):
+                continue
+            for field, kind in _TERMS.get(item.get("group"), {}).items():
+                yield kind, item.get(field)
+            if item.get("group") == "rates" and isinstance(item.get("operands"), list):
+                for operand in item["operands"]:
+                    if isinstance(operand, dict):
+                        yield from ((kind, operand.get(field)) for field, kind in _OPERANDS.items())
+
+
 def blockers(db, kind, row):
     """Treat a selected batch as unrelated to the proof that a link ever existed."""
     target = (kind, row.id)
@@ -83,7 +123,13 @@ def blockers(db, kind, row):
             return
     for event in _entries(db, target):
         source = (event.object_type, event.object_id)
-        fields = _FIELDS[event.object_type]
+        fields = _FIELDS.get(event.object_type, {})
+        authored = event.changes.get("authored_conditions")
+        if event.object_type == "CONTRACT-REV" and isinstance(authored, dict) and any(
+            target in _condition_references(items) for items in authored.values()
+        ):
+            yield "Запись участвует в сохранённой истории условий договора"
+            return
         for field in fields.keys() & event.changes.keys():
             change = event.changes[field]
             if not isinstance(change, dict) or set(change) != {"before", "after"}:
@@ -98,7 +144,11 @@ def blockers(db, kind, row):
                 yield "Запись участвует в сохранённой истории предметных связей"
                 return
         for relation in event.related_objects:
-            if (isinstance(relation, dict) and fields.get(relation.get("relation")) == kind
-                    and (relation.get("object_type"), relation.get("object_id")) == target):
+            if not isinstance(relation, dict) or (relation.get("object_type"), relation.get("object_id")) != target:
+                continue
+            relation_type = relation.get("relation")
+            contract_document = (event.object_type == "DOCUMENT" and kind == "CONTRACT"
+                                 and relation_type in {"document_parent", "document_parent_from", "document_parent_to"})
+            if fields.get(relation_type) == kind or contract_document:
                 yield "Запись участвует в сохранённой истории предметных связей"
                 return

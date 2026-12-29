@@ -169,6 +169,40 @@ class Result:
     amount: Fraction
 
 
+@dataclass(frozen=True)
+class RoundedArea:
+    area: str
+    computed: Fraction
+    delta: Fraction
+
+    @property
+    def amount(self):
+        return self.computed + self.delta
+
+
+def distribute_money(areas: list[tuple[str, Fraction]], expected: Fraction, *, last_area: str | None,
+                     delta: Fraction | None, explanation: str | None) -> tuple[RoundedArea, ...]:
+    """Reconcile the difference caused solely by rounding independent area amounts to cents."""
+    identifiers = [area for area, _ in areas]
+    if not areas or len(set(identifiers)) != len(identifiers) or any(amount < 0 for _, amount in areas):
+        raise CalculationError("Проверьте состав и стоимость территорий расчётной строки")
+    total = half_up(sum((amount for _, amount in areas), Fraction(0)), 2)
+    if total != expected:
+        raise CalculationError("Итог из документа расходится с расчётом до распределения округления")
+    rounded = [(area, half_up(amount, 2)) for area, amount in areas]
+    required = total - sum((amount for _, amount in rounded), Fraction(0))
+    if required:
+        if delta != required or last_area != identifiers[-1] or not explanation or not explanation.strip():
+            raise CalculationError("Укажите подтверждённую разницу округления и последнюю применимую территорию")
+    elif delta not in (0, None):
+        raise CalculationError("Для этого набора округление не создаёт разницы")
+    result = tuple(RoundedArea(area, amount, required if area == last_area else Fraction(0))
+                   for area, amount in rounded)
+    if any(item.amount < 0 for item in result):
+        raise CalculationError("Разница округления превышает стоимость последней территории")
+    return result
+
+
 def evaluate(rates: list[Rate], operands: dict[tuple[str, str | None], Operand]) -> dict[str, Result]:
     """Evaluate the approved graph against operands resolved for the requested period."""
     pending = {row.id: row for row in rates}

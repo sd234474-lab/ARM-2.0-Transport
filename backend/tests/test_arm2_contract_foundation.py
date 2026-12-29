@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import func, select
-from test_arm2_deletion import ok
+from test_arm2_deletion import execute, mark, ok, preview
 from test_arm2_document_file_api import FakeDisk, accept, bundle, pdf, stage
 from test_arm2_units import GROUPS, group, login_as, unit
 from test_arm2_units import directory as directory
@@ -153,6 +153,36 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
         "contract_version": split["contract_version"], "expected_version": split["version"]["version"]}))
     assert confirmed["version"]["state"] == "APPROVED"
     assert confirmed["remaining"] == {"numerator": "0", "denominator": "1"}
+    subcontract = ok(client.post(CONTRACTS, json={
+        "kind": "SUB", "name": "Испытательный субподряд", "number": "СИНТ-1-1", "subject": "Синтетический пример",
+        "customer_org_id": org["id"], "contractor_cp_id": cp["id"], "signed_on": "2026-01-01",
+        "service_from": "2026-01-01", "service_to": "2026-01-31",
+    }), 201)
+    sub_path = f"{CONTRACTS}/{subcontract['id']}"
+    sub_doc = ok(client.post(sub_path + "/documents", json={"name": "Субподряд", "kind_ref": kind["id"]}), 201)
+    sub_doc_path = sub_path + "/documents/" + sub_doc["id"]
+    ok(accept(client, sub_doc_path, 1, [stage(client, sub_doc_path, pdf("sub"), "Субподряд.pdf")]))
+    sub_basis = bundle(client, sub_doc_path)["revisions"][0]
+    sub_rev = ok(client.post(sub_path + "/revisions", json={**revision_body, "signed_amount": "4.50",
+        "basis_document_id": sub_doc["id"], "basis_document_revision_id": sub_basis["id"]}), 201)["revision"]
+    sub_rev_path = sub_path + "/revisions/" + sub_rev["id"]
+    sub_stage = ok(client.post(sub_rev_path + "/conditions", json={"contract_version": 2, "expected_version": 1,
+        "group": "stages", "identity": {"number": "1", "name": "Январь"},
+        "values": {**dates, "approved_amount": "4.50"}}), 201)["condition"]
+    sub_rate = ok(client.post(sub_rev_path + "/conditions", json={"contract_version": 3, "expected_version": 2,
+        "group": "rates", "identity": {"position": "1", "stage_id": sub_stage["stage_id"],
+                                       "source_mk_rc_id": rate["condition"]["rc_id"]},
+        "values": {**dates, "name": "Работа субподряда", "source_mk_term_id": rate["condition"]["id"],
+                   "volume": "2", "tariff": "2.25", "amount": "4.50", "coefficient": "0.9",
+                   "method": "DIRECT", "scope_level": "STAGE"}}), 201)["condition"]
+    ok(client.post(sub_rev_path + "/conditions", json={"contract_version": 4, "expected_version": 3,
+        "group": "allocations", "identity": {"source_mk_rc_id": rate["condition"]["rc_id"],
+                                            "sub_rc_id": sub_rate["rc_id"]},
+        "values": {**dates, "transfer_method": "FIXED", "role": "QUANTIFIED_TRANSFER", "amount": "2"}}), 201)
+    assert ok(client.get(sub_rev_path + "/preview"))["total"] == "4.50"
+    ok(client.post(sub_rev_path + "/approve", json={"contract_version": 5, "expected_version": 4, "key": str(uuid4())}))
+    assert ok(client.get(path + "/links"))["items"][0]["number"] == "СИНТ-1-1"
+    assert ok(client.get(sub_path + "/links"))["items"][0]["number"] == "СИНТ-1"
 
 
 def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(directory, monkeypatch, tmp_path):
@@ -187,3 +217,22 @@ def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(d
     assert not result["replayed"] and repeat["replayed"]
     assert result["map"] == repeat["map"]
     assert [db.scalar(select(func.count()).select_from(cls)) for cls in (Work, Contract, ContractImportReceipt)] == [1, 1, 1]
+
+
+def test_common_delete_protects_withdrawn_links_but_allows_never_linked_work(directory):
+    client, _ = directory
+    parent = ok(client.post(WORKS, json={"name": "Прежний родитель"}), 201)
+    child = ok(client.post(WORKS, json={"name": "Подчинённый вид", "parent_id": parent["id"]}), 201)
+    free = ok(client.post(WORKS, json={"name": "Отдельный вид"}), 201)
+    ok(client.put(f"{WORKS}/{child['id']}", json={"name": child["name"], "expected_version": 1, "parent_id": None}))
+    targets = [("WORK", row["id"]) for row in (parent, child, free)]
+    for kind, identifier in targets:
+        mark(client, kind, identifier)
+    combined = preview(client, *targets)
+    assert not combined["can_execute"]
+    assert execute(client, combined["id"]).status_code == 409
+    single = preview(client, targets[-1])
+    assert single["can_execute"]
+    ok(execute(client, single["id"]))
+    assert client.get(f"{WORKS}/{free['id']}").status_code == 404
+    assert ok(client.get(f"{WORKS}/{parent['id']}"))["name"] == parent["name"]

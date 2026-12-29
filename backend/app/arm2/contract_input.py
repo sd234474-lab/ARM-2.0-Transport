@@ -102,6 +102,9 @@ class Expected(StrictModel):
     key: Key
     value: Text
     evidence: Evidence
+    subject: Key | None = None
+    measure: Literal["revision_total", "contract_total", "rate_volume", "rate_tariff", "rate_cost",
+                     "op_value", "cell_basis", "cell_remaining", "stage_amount"] | None = None
 
 
 class Manifest(StrictModel):
@@ -203,6 +206,10 @@ def read_manifest(path: Path):
         raise ManifestError("Ключ источника не найден в манифесте")
     for item in manifest.control:
         exact(item.value)
+        if (item.subject is None) != (item.measure is None) or (
+            item.subject is not None and item.subject not in {row.key for row in manifest.actions}
+        ):
+            raise ManifestError("Контрольная строка ссылается на отсутствующую запись")
     _links(manifest)
     root = path.parent.resolve()
     try:

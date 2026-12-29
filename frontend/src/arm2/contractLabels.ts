@@ -1,6 +1,6 @@
 import type {EventSummary} from './api';
 
-export const foundationHistory = (type: string) => type === 'WORK' || type === 'CONTRACT' || type.startsWith('CONTRACT-');
+export const foundationHistory = (type?: string) => type === 'WORK' || type === 'CONTRACT' || !!type?.startsWith('CONTRACT-');
 const operations: Record<string, string> = {
   CREATED: 'Создание', UPDATED: 'Изменение', MARKED: 'Пометка на удаление', UNMARKED: 'Снятие пометки', DELETED: 'Удаление',
 };

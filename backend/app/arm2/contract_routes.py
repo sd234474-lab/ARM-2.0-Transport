@@ -12,6 +12,7 @@ from sqlalchemy.orm import aliased
 
 from app.arm2 import contract_cells
 from app.arm2 import contract_store as store
+from app.arm2.contract_calc import Period, applicable_period
 from app.arm2.contract_models import (
     Contract,
     ContractAllocation,
@@ -24,7 +25,7 @@ from app.arm2.contract_models import (
     ContractStage,
     RateTerms,
 )
-from app.arm2.contract_terms import GROUPS, preview_revision, snapshot, timeline
+from app.arm2.contract_terms import GROUPS, condition_entries, preview_revision, snapshot, timeline
 from app.arm2.counterparty_models import Counterparty
 from app.arm2.document_file_routes import translated
 from app.arm2.http_limits import bounded_route
@@ -448,6 +449,41 @@ def condition_list(identifier: str, revision_id: str, section: Literal["stages",
         contract = store.get(db, "CONTRACT", identifier)
         revision = _revision(db, identifier, revision_id)
         return _section_data(db, user, contract, revision, section, offset)
+    return translated(db, operation)
+
+
+@router.get("/{identifier}/revisions/{revision_id}/rates/{rate_id}/applicability")
+def applicable_rate(identifier: str, revision_id: str, rate_id: str, db: Db, user: Viewer,
+                    start: date, calculation_date: date, end: date | None = None,
+                    area_id: str | None = None, known_at: datetime | None = None, document_revision_id: str | None = None):
+    def operation():
+        from app.arm2.object_save import ObjectNotFoundError
+
+        contract = store.get(db, "CONTRACT", identifier)
+        revision = _revision(db, identifier, revision_id)
+        rate = store.get(db, "CONTRACT-RC", rate_id)
+        if rate.contract_id != contract.id:
+            raise ObjectNotFoundError("Расчётная строка договора не найдена")
+        if area_id and store.get(db, "CONTRACT-AREA", area_id).contract_id != contract.id:
+            raise ObjectNotFoundError("Территория договора не найдена")
+        if known_at is not None and known_at.tzinfo is None:
+            raise ValueError("Укажите часовой пояс даты расчёта")
+        document_allowed = has_permission(user, Permission.ARM2_DOCUMENT_VIEW)
+        if document_revision_id:
+            store.require_reference_access(user, "DOCUMENT")
+        raw = timeline(db, contract.id, revision, {"rates"})["rates"]
+        rows = [(row, origin) for row, origin in raw if row.rc_id == rate.id and origin.approved_at is not None]
+        pairs = condition_entries("rates", rows, pending_at=datetime.now(UTC))
+        record_by_id = {cond.id: row for row, cond in pairs}
+        segments = applicable_period(
+            [cond for _, cond in pairs], rate.id, Period(start, end), calculation_date,
+            area=area_id, known_at=known_at, basis=document_revision_id,
+        )
+        return [{"valid_from": window.start, "valid_to": window.end,
+                 "basis_document_revision_id": cond.basis if document_allowed else None,
+                 "name": record_by_id[cond.id].name, "volume": format(record_by_id[cond.id].volume, "f"),
+                 "tariff": format(record_by_id[cond.id].tariff, "f"), "amount": format(record_by_id[cond.id].amount, "f")}
+                for window, cond in segments]
     return translated(db, operation)
 
 

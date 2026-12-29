@@ -15,6 +15,7 @@ from app.arm2.contract_calc import (
     applicable,
     applicable_period,
     distribute,
+    distribute_money,
     evaluate,
     exact,
     half_up,
@@ -110,3 +111,15 @@ def test_cell_distribution_balances_exact_shares_and_preserves_unknown_remainder
     assert partial["a"] == basis / 3 and residue == 2 * basis / 3
     with pytest.raises(CalculationError):
         distribute(basis, {"a": Fraction(1, 3)}, "SHARES", True)
+
+
+def test_money_residue_applies_only_at_last_explicit_area_with_evidence():
+    amounts = [("north", exact("1.005")), ("south", exact("2.005"))]
+    result = distribute_money(amounts, exact("3.01"), last_area="south", delta=exact("-0.01"),
+                              explanation="Исходник, построчное округление до копеек")
+    assert [row.amount for row in result] == [exact("1.01"), exact("2.00")]
+    assert [row.delta for row in result] == [0, exact("-0.01")]
+    with pytest.raises(CalculationError, match="последнюю"):
+        distribute_money(amounts, exact("3.01"), last_area="north", delta=exact("-0.01"), explanation="Подтверждено")
+    with pytest.raises(CalculationError, match="до распределения"):
+        distribute_money(amounts, exact("3.00"), last_area="south", delta=exact("-0.02"), explanation="Существенная ошибка")
