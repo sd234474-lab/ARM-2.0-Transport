@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.arm2 import contract_models as model
 from app.arm2 import contract_store as store
-from app.arm2.contract_calc import Condition, Period, applicable_period, distribute, exact
+from app.arm2.contract_calc import Condition, Period, applicable, applicable_period, distribute, exact
 from app.arm2.object_save import ObjectAuthorizationError, ObjectNotFoundError, SaveContext, update_object
 from app.arm2.territory_models import Cell, CellTerritoryPeriod, Territory
 from app.models import User
@@ -102,6 +102,20 @@ def projection(db, contract, version):
         raise ValueError("Проверьте соответствие клеток составу территории и заявленному охвату")
     output, rest = distribute(basis, quantities, version.method, complete, eligible_cells=len(cells))
     return {"basis": basis, "remaining": rest, "items": output, "complete": complete}
+
+
+def version_at(db, op_id, territory_id, day, calculation_date, *, known_at=None):
+    rows = db.scalars(select(model.ContractCellVersion).where(
+        model.ContractCellVersion.op_id == op_id, model.ContractCellVersion.territory_id == territory_id,
+        model.ContractCellVersion.state.in_(("APPROVED", "HISTORICAL")),
+    )).all()
+    conditions = [
+        Condition(row.id, row.op_id, row.territory_id, _window(row), row.valid_from,
+                  row.approved_at, row.source_locator, row.supersedes_id)
+        for row in rows
+    ]
+    witness = applicable(conditions, op_id, day, calculation_date, area=territory_id, known_at=known_at)
+    return next(row for row in rows if row.id == witness.id)
 
 
 def save_distribution(db, user, contract_id, contract_version, values, basis_ids, items):

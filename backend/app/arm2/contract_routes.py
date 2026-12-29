@@ -25,7 +25,14 @@ from app.arm2.contract_models import (
     ContractStage,
     RateTerms,
 )
-from app.arm2.contract_terms import GROUPS, condition_entries, preview_revision, snapshot, timeline
+from app.arm2.contract_terms import (
+    GROUPS,
+    condition_entries,
+    geographic_breakdown,
+    preview_revision,
+    snapshot,
+    timeline,
+)
 from app.arm2.counterparty_models import Counterparty
 from app.arm2.document_file_routes import translated
 from app.arm2.http_limits import bounded_route
@@ -484,6 +491,32 @@ def applicable_rate(identifier: str, revision_id: str, rate_id: str, db: Db, use
                  "name": record_by_id[cond.id].name, "volume": format(record_by_id[cond.id].volume, "f"),
                  "tariff": format(record_by_id[cond.id].tariff, "f"), "amount": format(record_by_id[cond.id].amount, "f")}
                 for window, cond in segments]
+    return translated(db, operation)
+
+
+@router.get("/{identifier}/revisions/{revision_id}/rates/{rate_id}/breakdown")
+def rate_breakdown(identifier: str, revision_id: str, rate_id: str, db: Db, user: Viewer,
+                   day: date, calculation_date: date, level: Literal["AREA", "CELL"],
+                   area_id: str | None = None, known_at: datetime | None = None):
+    def operation():
+        from app.arm2.object_save import ObjectNotFoundError
+
+        contract = store.get(db, "CONTRACT", identifier)
+        revision = _revision(db, identifier, revision_id)
+        rate = store.get(db, "CONTRACT-RC", rate_id)
+        if rate.contract_id != contract.id:
+            raise ObjectNotFoundError("Расчётная строка договора не найдена")
+        if known_at is not None and known_at.tzinfo is None:
+            raise ValueError("Укажите часовой пояс даты расчёта")
+        rows = geographic_breakdown(db, contract, revision, rate.id, day=day, calculation_date=calculation_date,
+                                    level=level, area_id=area_id, known_at=known_at)
+        return [
+            {"area": db.get(ContractArea, row["area"]).source_name,
+             "cell": db.get(Cell, row["cell"]).name if row.get("cell") and has_permission(user, Permission.ARM2_TERR_VIEW) else None,
+             **{key: {"numerator": str(row[key].numerator), "denominator": str(row[key].denominator)}
+                for key in ("volume", "cost")}}
+            for row in rows
+        ]
     return translated(db, operation)
 
 

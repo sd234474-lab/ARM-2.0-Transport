@@ -33,6 +33,7 @@ from app.arm2.object_save import (
 from app.arm2.organization_models import Organization
 from app.arm2.territory_models import Cell, Territory
 from app.arm2.unit_models import Unit
+from app.arm2.unit_store import require_active_unit
 from app.arm2.work_models import Work
 from app.models import User
 from app.permissions import Permission, has_permission
@@ -131,6 +132,8 @@ def _refs(kind, db, current, values):
         if current is None or getattr(current, field) != identifier:
             if getattr(row, "archive_state", None) in {"ARCHIVED", "Архивный"} or getattr(row, "state", None) == "ARCHIVED":
                 raise ValueError("Архивная запись недоступна для нового назначения")
+            if referenced == "UNIT":
+                require_active_unit(db, row)
         resolved[field] = row
         output.append(ObjectReference(referenced, identifier, field))
     if kind == "CONTRACT":

@@ -100,13 +100,13 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     accepted = bundle(client, doc_path)["revisions"][0]
     revision_body = {"contract_version": 1, "basis_kind": "ORIGINAL",
         "document_date": "2026-01-01", "signed_on": "2026-01-01", "effective_from": "2026-01-01",
-        "signed_amount": "12.50", "basis_document_id": doc["id"], "basis_document_revision_id": accepted["id"]}
+        "signed_amount": "18.00", "basis_document_id": doc["id"], "basis_document_revision_id": accepted["id"]}
     revision = ok(client.post(path + "/revisions", json=revision_body), 201)["revision"]
     rev_path = path + "/revisions/" + revision["id"]
     dates = {"valid_from": "2026-01-01", "valid_to": "2026-02-01", "source_locator": "Тест, приложение"}
     first = ok(client.post(rev_path + "/conditions", json={"contract_version": 2, "expected_version": 1,
         "group": "stages", "identity": {"number": "1", "name": "Январь"},
-        "values": {**dates, "approved_amount": "12.50"}}), 201)
+        "values": {**dates, "approved_amount": "18.00"}}), 201)
     rate = ok(client.post(rev_path + "/conditions", json={"contract_version": 3, "expected_version": 2,
         "group": "rates", "identity": {"stage_id": first["condition"]["stage_id"], "position": "1",
                                       "source_mk_rc_id": None},
@@ -131,23 +131,31 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
         "group": "quantities", "values": {**dates, "op_id": op["id"], "area_id": area["condition"]["area_id"],
                                          "value": "5.5", "status": "VALUE", "supersedes_id": None,
                                          "printed_total": None}}), 201)["condition"]
+    cell_rate = ok(client.post(rev_path + "/conditions", json={"contract_version": 7, "expected_version": 5,
+        "group": "rates", "identity": {"stage_id": first["condition"]["stage_id"], "position": "2",
+                                       "source_mk_rc_id": None},
+        "values": {**dates, "name": "Площадь по клеткам", "work_id": work["id"], "unit_id": work["unit_id"],
+                   "area_id": area["condition"]["area_id"], "volume": "5.5", "tariff": "1", "amount": "5.5",
+                   "method": "SINGLE_OP", "scope_level": "CELL"},
+        "operands": [{"op_id": op["id"], "rc_id": None, "area_id": None, "numerator": 1, "denominator": 1}],
+    }), 201)["condition"]
     report = ok(client.get(rev_path + "/preview"))
-    assert report == {"total": "12.50", "signed_amount": "12.50", "stage_count": 1, "rate_count": 1}
-    action = {"contract_version": 7, "expected_version": 5, "key": str(uuid4())}
+    assert report == {"total": "18.00", "signed_amount": "18.00", "stage_count": 1, "rate_count": 2}
+    action = {"contract_version": 8, "expected_version": 6, "key": str(uuid4())}
     result = ok(client.post(rev_path + "/approve", json=action))
-    assert result == {"contract_version": 8, "revision_version": 6}
+    assert result == {"contract_version": 9, "revision_version": 7}
     assert ok(client.post(rev_path + "/approve", json=action)) == result
     assert ok(client.get(rev_path))["state"] == "APPROVED"
     with pytest.raises(IntegrityError, match="approved contract condition"), db.begin_nested():
         db.execute(text("UPDATE arm2_contract_rc_terms SET tariff=999 WHERE id=:id"), {"id": rate["condition"]["id"]})
     db.rollback()
-    assert client.post(rev_path + "/conditions", json={"contract_version": 8, "expected_version": 6,
+    assert client.post(rev_path + "/conditions", json={"contract_version": 9, "expected_version": 7,
         "group": "stages", "values": {**dates, "stage_id": first["condition"]["stage_id"],
                                       "approved_amount": "12.50"}}).status_code == 422
     assert client.post(doc_path + "/corrections", json={"expected_version": 2,
         "idempotency_key": str(uuid4()), "file_id": accepted["files"][0]["id"]}).status_code == 409
     distribution_path = path + "/cell-versions"
-    definition = {"contract_version": 8, "op_id": op["id"], "territory_id": territory["id"],
+    definition = {"contract_version": 9, "op_id": op["id"], "territory_id": territory["id"],
         "basis_ids": [amount["id"]], "method": "EVEN", "certainty": "CONDITIONAL", "coverage": "COMPLETE", **dates}
     assert client.post(distribution_path, json={**definition, "items": [{"cell_id": cell_a["id"]}]}).status_code == 422
     split = ok(client.post(distribution_path, json={**definition,
@@ -157,6 +165,14 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
         "contract_version": split["contract_version"], "expected_version": split["version"]["version"]}))
     assert confirmed["version"]["state"] == "APPROVED"
     assert confirmed["remaining"] == {"numerator": "0", "denominator": "1"}
+    breakdown = rev_path + f"/rates/{cell_rate['rc_id']}/breakdown"
+    parameters = {"day": "2026-01-15", "calculation_date": "2026-01-31"}
+    area_parts = ok(client.get(breakdown, params={**parameters, "level": "AREA"}))
+    assert [row["volume"] for row in area_parts] == [{"numerator": "11", "denominator": "2"}]
+    cell_parts = ok(client.get(breakdown, params={**parameters, "level": "CELL"}))
+    assert [(row["cell"], row["volume"], row["cost"]) for row in cell_parts] == [
+        (name, {"numerator": "11", "denominator": "4"}, {"numerator": "11", "denominator": "4"})
+        for name in ("Клетка А", "Клетка Б")]
     with pytest.raises(IntegrityError, match="approved cell distribution"), db.begin_nested():
         db.execute(text("UPDATE arm2_contract_cell_items SET volume=0 WHERE version_id=:id"),
                    {"id": split["version"]["id"]})
@@ -199,11 +215,11 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     amendment = ok(client.post(path + "/revisions", json={**revision_body, "contract_version": latest,
         "basis_kind": "AMENDMENT", "predecessor_id": revision["id"], "effective_from": "2026-02-01",
         "basis_document_id": amendment_document["id"], "basis_document_revision_id": amendment_basis["id"],
-        "signed_amount": "7.50"}), 201)["revision"]
+        "signed_amount": "13.00"}), 201)["revision"]
     amended_path = path + "/revisions/" + amendment["id"]
     ok(client.post(amended_path + "/conditions", json={"contract_version": latest + 1, "expected_version": 1,
         "group": "stages", "values": {**dates, "stage_id": first["condition"]["stage_id"],
-            "approved_amount": "7.50", "supersedes_id": first["condition"]["id"]}}), 201)
+            "approved_amount": "13.00", "supersedes_id": first["condition"]["id"]}}), 201)
     ok(client.post(amended_path + "/conditions", json={"contract_version": latest + 2, "expected_version": 2,
         "group": "rates", "values": {**dates, "name": "Новая цена в контракте", "rc_id": rate["condition"]["rc_id"],
             "work_id": work["id"], "unit_id": work["unit_id"], "supersedes_id": rate["condition"]["id"],

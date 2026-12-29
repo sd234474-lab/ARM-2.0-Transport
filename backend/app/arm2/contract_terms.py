@@ -3,6 +3,7 @@
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
+from types import SimpleNamespace
 
 from sqlalchemy import select
 
@@ -127,6 +128,9 @@ def append_condition(db, user, contract, revision, group, supplied, operands):
             work = get(db, "WORK", values["work_id"], write=True)
             if work.archive_state != "ACTIVE" or work.unit_id != values["unit_id"] or not work.unit_id:
                 raise ValueError("Для количественной строки выберите действующий вид работы с единицей измерения")
+            from app.arm2.unit_store import require_active_unit
+
+            require_active_unit(db, get(db, "UNIT", work.unit_id))
         elif values["work_id"] or values["unit_id"] or values["source_mk_term_id"] is None:
             raise ValueError("Вид работы и единица субподряда определяются исходной строкой контракта")
     if group == "allocations":
@@ -268,6 +272,98 @@ def _selected_municipal(db, terms, quantities):
             last_area=mark.area_id, delta=exact(mark.rounding_delta), explanation=mark.rounding_reason)
         effective.update({row.id: item.amount for row, item in zip(ordered, items, strict=True)})
     return calculated, effective
+
+
+def geographic_breakdown(db, contract, revision, rate_id, *, day, calculation_date, level, area_id=None, known_at=None):
+    from app.arm2 import contract_cells
+
+    if contract.kind != "MK":
+        raise ValueError("Разбивка основана на физических показателях муниципального контракта")
+    raw = timeline(db, contract.id, revision, {"areas", "rates", "quantities"})
+    active = {name: condition_entries(name, [(row, originating_revision) for row, originating_revision in rows
+        if originating_revision.approved_at is not None
+        and (known_at is None or originating_revision.approved_at <= known_at)],
+        pending_at=revision.approved_at) for name, rows in raw.items()}
+    areas = _pick(active["areas"], day, calculation_date)
+    if area_id:
+        areas = [row for row in areas if row.area_id == area_id]
+    area_keys = {row.area_id for row in areas}
+    if not area_keys:
+        raise ValueError("На указанную дату не действуют территории обязательства")
+    amounts = _pick(active["quantities"], day, calculation_date)
+    selected = []
+    for area in sorted(area_keys):
+        precise = [(row, rule) for row, rule in active["rates"] if rule.area in (None, area)]
+        by_rate = {}
+        for row, rule in precise:
+            by_rate.setdefault(rule.obligation, []).append((row, rule))
+        rates = []
+        for key, candidates in by_rate.items():
+            if not any(item.period.contains(day) and item.effective_from <= calculation_date for _, item in candidates):
+                continue
+            rule = applicable([r for _, r in candidates], key, day, calculation_date, area=area)
+            rate = next(row for row, condition in candidates if rule == condition)
+            rates.append(rate)
+        target = next((row for row in rates if row.rc_id == rate_id), None)
+        if target is None:
+            continue
+        if target.scope_level == "STAGE" or (level == "CELL" and target.scope_level != "CELL"):
+            raise ValueError("У строки нет подтверждённой детализации указанного уровня")
+        # A global rate without an explicit physical operand cannot be
+        # apportioned to an area from a total or an approved tariff alone.
+        if target.area_id is None and target.method in {Method.DIRECT, Method.PROPORTIONAL_STAGE}:
+            raise ValueError("Исходный объём строки не привязан к этой территории")
+        current_quantities = [row for row in amounts if row.area_id == area]
+        graph, physical_sources = _relevant_quantities(db, rates, target, current_quantities)
+        if level == "AREA":
+            result = municipal_rates(db, graph, physical_sources)[target.id]
+            selected.append({"area": area, "volume": result.volume, "cost": result.amount})
+            continue
+        region = db.get(model.ContractArea, area)
+        if target.method == Method.DIRECT:
+            raise ValueError("Прямой объём строки не содержит распределения по клеткам")
+        items = {}
+        for quantity in physical_sources:
+            cells = contract_cells.version_at(db, quantity.op_id, region.territory_id, day, calculation_date,
+                                              known_at=known_at)
+            if cells.basis_ids != [quantity.id]:
+                raise ValueError("Подтверждённое клеточное распределение не выделяет объём этой договорной территории")
+            allocation = contract_cells.projection(db, contract, cells)
+            if not allocation["complete"]:
+                raise ValueError("Для выбранной территории доступно только неполное распределение")
+            for cell, volume in allocation["items"].items():
+                items.setdefault(cell, []).append(SimpleNamespace(op_id=quantity.op_id, area_id=area, value=volume))
+        if not items:
+            raise ValueError("Нет подтверждённых распределений физических показателей")
+        if any(len(quantities) != len(physical_sources) for quantities in items.values()):
+            raise ValueError("Распределения показателей покрывают разные клетки")
+        for cell, volumes in sorted(items.items()):
+            result = municipal_rates(db, graph, volumes)[target.id]
+            selected.append({"area": area, "cell": cell, "volume": result.volume, "cost": result.amount})
+    if not selected:
+        raise ValueError("Нет применимого расчёта по указанной территории")
+    return selected
+
+
+def _relevant_quantities(db, rates, target, quantities):
+    by_rc = {row.rc_id: row for row in rates}
+    operands = {}
+    for row in db.scalars(select(model.RateOperand).where(model.RateOperand.terms_id.in_([r.id for r in rates]))):
+        operands.setdefault(row.terms_id, []).append(row)
+    pending = [target.id]
+    traced = set()
+    relevant = set()
+    while pending:
+        term_id = pending.pop()
+        if term_id in traced:
+            continue
+        traced.add(term_id)
+        for term in operands.get(term_id, ()):
+            if term.op_id:
+                relevant.add(term.op_id)
+            elif term.rc_id in by_rc:
+                pending.append(by_rc[term.rc_id].id)
+    return [row for row in rates if row.id in traced], [row for row in quantities if row.op_id in relevant]
 
 
 def _transfer(values, obligation, period):

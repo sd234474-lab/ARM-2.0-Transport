@@ -12,7 +12,8 @@ from app.arm2.object_save import (
     create_object,
     update_object,
 )
-from app.arm2.unit_models import Unit, UnitGroup
+from app.arm2.unit_models import Unit
+from app.arm2.unit_store import require_active_unit
 from app.arm2.work_models import Work
 from app.models import WorkType
 
@@ -47,9 +48,7 @@ def _reference_rules(db, record, values):
         if unit is None:
             raise ObjectNotFoundError("Единица измерения не найдена")
         if record is None or record.unit_id != unit_id:
-            group = db.get(UnitGroup, unit.group_id, with_for_update={"read": True})
-            if unit.archive_state != "ACTIVE" or group.archive_state != "ACTIVE":
-                raise ValueError("Для нового назначения выберите действующую единицу")
+            require_active_unit(db, unit)
         refs.append(ObjectReference("UNIT", unit_id, "unit_id"))
     parent_id = values["parent_id"]
     if parent_id is not None:

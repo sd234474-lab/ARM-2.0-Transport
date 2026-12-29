@@ -59,7 +59,31 @@ export function History({type, id}: {type: ObjectType; id: string}) {
 export function HistoryDetail({id}: {id: number}) {
   const event = useLoad(signal => detail<EventDetail>(`/arm2/history/events/${id}`, signal), [id]);
   const business = !!event.data && foundationHistory(event.data.object_type);
-  return <section aria-label="Изменения события"><h4>Было → стало</h4><ErrorMessage error={event.error} retry={event.reload}/>{event.data && <div className="arm2-table"><table><thead><tr><th>Поле</th><th>Было</th><th>Стало</th></tr></thead><tbody>{Object.entries(event.data.changes).map(([field, change]) => <tr key={field}><th>{business ? contractFields[field] || "Реквизит" : labels[field] || field}</th><td>{business ? contractValue(field, change.before) : display(change.before)}</td><td>{business ? contractValue(field, change.after) : display(change.after)}</td></tr>)}</tbody></table></div>}</section>;
+  return <section aria-label="Изменения события"><h4>Было → стало</h4><ErrorMessage error={event.error} retry={event.reload}/>{event.data && <div className="arm2-table"><table><thead><tr><th>Поле</th><th>Было</th><th>Стало</th></tr></thead><tbody>{Object.entries(event.data.changes).map(([field, change]) => <tr key={field}><th>{business ? contractFields[field] || "Реквизит" : labels[field] || field}</th><td>{business ? <FoundationValue field={field} value={change.before}/> : display(change.before)}</td><td>{business ? <FoundationValue field={field} value={change.after}/> : display(change.after)}</td></tr>)}</tbody></table></div>}</section>;
+}
+
+const foundationPaths: Record<string, string> = {
+  parent_id: '/arm2/works', work_id: '/arm2/works', unit_id: '/arm2/units', contract_id: '/arm2/contract',
+  customer_cp_id: '/arm2/counterparties', contractor_cp_id: '/arm2/counterparties',
+  customer_org_id: '/arm2/organizations', contractor_org_id: '/arm2/organizations',
+  territory_id: '/arm2/territories/TERR', cell_id: '/arm2/territories/CELL',
+};
+
+function FoundationValue({field, value}: {field: string; value: unknown}) {
+  const endpoint = foundationPaths[field];
+  const identity = typeof value === 'string' && value && endpoint ? value : undefined;
+  const record = useLoad(signal => {
+    if (identity) return detail<{name?: string; display_name?: string; symbol?: string}>(
+      endpoint + '/' + encodeURIComponent(identity), signal,
+    ).then(row => [row.display_name || row.name, row.symbol].filter(Boolean).join(' · '));
+    if (field === 'metka_work_type_id' && typeof value === 'number') {
+      return detail<{metka: {id: number; name: string}[]}>('/arm2/works/choices', signal)
+        .then(row => row.metka.find(work => work.id === value)?.name);
+    }
+    return Promise.resolve(undefined);
+  }, [field, identity, value]);
+  if (!identity && !(field === 'metka_work_type_id' && typeof value === 'number')) return <>{contractValue(field, value)}</>;
+  return <>{record.loading ? 'Загружаем название…' : record.data || 'Название связанной записи недоступно'}</>;
 }
 export function ReferenceLabel({label, current, path}: {label: string; current?: CurrentObject; path?: string | null}) {
   const [showHistory, setShowHistory] = useState(false);

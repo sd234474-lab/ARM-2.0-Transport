@@ -41,6 +41,12 @@ def _archive_state(value: str) -> str:
     return value
 
 
+def require_active_unit(db: Session, unit: Unit) -> None:
+    group = db.get(UnitGroup, unit.group_id, with_for_update={"read": True})
+    if group is None or group.archive_state != "ACTIVE" or unit.archive_state != "ACTIVE":
+        raise ValueError("Для нового назначения выберите действующую единицу")
+
+
 def _factor(value: str) -> str:
     try:
         number = Decimal(value.strip().replace(",", "."))

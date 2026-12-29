@@ -23,6 +23,22 @@ ExistingKind = Literal["CP", "ORG", "UNIT", "TERR", "CELL", "DOC-KIND", "METKA-W
 Actions = Literal["work", "contract", "revision", "document", "physical-work", "condition", "approve", "distribution",
                   "approve-distribution"]
 
+_OUTPUTS = {"work": "WORK", "contract": "CONTRACT", "revision": "CONTRACT-REV", "document": "DOCUMENT",
+            "physical-work": "CONTRACT-OP", "approve": "CONTRACT-REV", "distribution": "CONTRACT-CELL-VER",
+            "approve-distribution": "CONTRACT-CELL-VER"}
+_CONDITION_OUTPUTS = {"stages": "CONTRACT-STAGE", "areas": "CONTRACT-AREA", "rates": "CONTRACT-RC",
+                      "allocations": "CONTRACT-ALLOC", "quantities": "CONTRACT-OP-VALUE"}
+_PARENT_TYPE = {"revision": "CONTRACT", "document": "CONTRACT", "physical-work": "CONTRACT",
+                "distribution": "CONTRACT", "condition": "CONTRACT-REV", "approve": "CONTRACT-REV",
+                "approve-distribution": "CONTRACT-CELL-VER"}
+_REF_TYPES = {"customer_cp_id": "CP", "customer_org_id": "ORG", "contractor_cp_id": "CP",
+              "contractor_org_id": "ORG", "unit_id": "UNIT", "metka_work_type_id": "METKA-WORK",
+              "kind_id": "DOC-KIND", "basis_document_id": "DOCUMENT",
+              "predecessor_id": "CONTRACT-REV", "work_id": "WORK", "territory_id": "TERR", "cell_id": "CELL",
+              "stage_id": "CONTRACT-STAGE", "op_id": "CONTRACT-OP", "area_id": "CONTRACT-AREA",
+              "rc_id": "CONTRACT-RC", "source_mk_rc_id": "CONTRACT-RC", "sub_rc_id": "CONTRACT-RC",
+              "allocation_id": "CONTRACT-ALLOC"}
+
 
 class ManifestError(ValueError):
     pass
@@ -161,13 +177,30 @@ def _links(manifest):
         if not valid:
             raise ManifestError("Исходный идентификатор не соответствует виду существующей записи")
         available[row.key] = row.kind
-    documents = set()
     eligible = {entry.key for entry in manifest.attachments}
     for action in manifest.actions:
-        if action.parent is not None and action.parent not in available:
-            raise ManifestError("В операции указан неизвестный или ещё недоступный родитель")
+        kind = _OUTPUTS.get(action.action)
+        if action.action == "condition":
+            kind = _CONDITION_OUTPUTS.get(action.values.get("group"))
+            if kind is None:
+                raise ManifestError("В пакете не определён вид договорного условия")
+        required_parent = _PARENT_TYPE.get(action.action)
+        if required_parent != available.get(action.parent) or (
+            required_parent is None and action.parent is not None
+        ):
+            raise ManifestError("В операции указан неизвестный, ещё недоступный или неподходящий родитель")
+        expected = {**_REF_TYPES, "parent_id": "WORK", "supersedes_id": kind}
         for field, reference in action.references.items():
-            if reference.ref not in available or (reference.value == "revision" and reference.ref not in documents):
+            found = available.get(reference.ref)
+            if reference.value == "revision":
+                valid = field == "basis_document_revision_id" and found == "DOCUMENT"
+            elif reference.value == "condition":
+                valid = field in {"supersedes_id", "source_mk_term_id"} and found == (
+                    "CONTRACT-RC" if field == "source_mk_term_id" else kind
+                )
+            else:
+                valid = found is not None and found == expected.get(field)
+            if not valid:
                 raise ManifestError("Операция ссылается на отсутствующее основание или запись")
             if reference.value == "condition" and available[reference.ref] != "condition":
                 raise ManifestError("Операция ссылается на отсутствующее условие редакции")
@@ -175,16 +208,38 @@ def _links(manifest):
                 raise ManifestError("Некорректное поле предметной ссылки")
         if not set(action.attachments) <= eligible:
             raise ManifestError("Оригинал отсутствует в составе пакета")
-        if any(available.get(key) != "condition" for key in action.basis_ids):
+        if any(available.get(key) != "CONTRACT-OP-VALUE" for key in action.basis_ids):
             raise ManifestError("В составе распределения отсутствует физический показатель")
         for field, value in action.values.items():
-            if field.startswith("expected_") or field in {"state", "approved_at", "id", "version", "contract_id"}:
-                raise ManifestError("Импорт использует системное поле команды")
-            if field.endswith("_id") and value is not None:
-                raise ManifestError("Предметные ссылки задаются ссылкой на ключ пакета")
-        if action.action == "document":
-            documents.add(action.key)
-        available[action.key] = action.action
+            _value(field, value)
+        for entry in [action.child or {}, *action.operands, *action.items]:
+            for field, value in entry.items():
+                if isinstance(value, str) and value.startswith("@"):
+                    if available.get(value[1:]) != expected.get(field) or field not in expected:
+                        raise ManifestError("В связанной строке указан неподходящий ключ пакета")
+                else:
+                    _value(field, value)
+        available[action.key] = kind
+
+
+_DECIMAL_FIELDS = {
+    "signed_amount", "approved_amount", "value", "printed_total", "basis", "volume", "tariff", "amount",
+    "multiplicity", "coefficient", "rounding_delta", "stage_limit",
+}
+
+
+def _value(field, value):
+    if field.startswith("expected_") or field in {"state", "approved_at", "id", "version", "contract_id", "revision_id"}:
+        raise ManifestError("Импорт использует системное поле команды")
+    if field.endswith("_id") and value is not None:
+        raise ManifestError("Предметные ссылки задаются ссылкой на ключ пакета")
+    if field in _DECIMAL_FIELDS and value is not None:
+        try:
+            exact(value)
+        except ValueError:
+            raise ManifestError("Недопустимый формат числового значения в пакете") from None
+    if isinstance(value, str) and (not value.strip() or "\x00" in value):
+        raise ManifestError("Недопустимое текстовое значение в пакете")
 
 
 def read_manifest(path: Path):
