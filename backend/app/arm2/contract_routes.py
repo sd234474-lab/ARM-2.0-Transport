@@ -515,6 +515,34 @@ def contract_links(identifier: str, db: Db, _: Viewer, offset: Annotated[int, Qu
     return translated(db, operation)
 
 
+@router.get("/{identifier}/sources")
+def source_rates(identifier: str, db: Db, user: Viewer,
+                 q: Annotated[str, Query(max_length=150)] = "", offset: Annotated[int, Query(ge=0, le=1000000)] = 0):
+    def operation():
+        contract = store.get(db, "CONTRACT", identifier)
+        if contract.kind != "SUB":
+            raise ValueError("Исходные строки подбираются для договора субподряда")
+        query = select(RateTerms, Contract, ContractStage).join(
+            ContractRevision, ContractRevision.id == RateTerms.revision_id,
+        ).join(ContractRc, ContractRc.id == RateTerms.rc_id).join(
+            ContractStage, ContractStage.id == ContractRc.stage_id,
+        ).join(Contract, Contract.id == RateTerms.contract_id).where(
+            Contract.kind == "MK", Contract.archive_state == "ACTIVE", ContractRevision.state == "APPROVED",
+        )
+        if q.strip():
+            query = query.where(or_(_text_match(Contract.number, q.strip()), _text_match(RateTerms.name, q.strip())))
+        results = db.execute(query.order_by(Contract.number, ContractStage.number, RateTerms.name,
+                                           RateTerms.valid_from.desc()).offset(offset).limit(50))
+        return [
+            {"id": row.id, "rate_id": row.rc_id, "name": row.name, "stage": stage.name, "number": mk.number,
+             "tariff": format(row.tariff, "f"), "from": row.valid_from, "to": row.valid_to,
+             "work": db.get(Work, row.work_id).name if row.work_id and has_permission(user, Permission.ARM2_WORK_VIEW) else None,
+             "unit": db.get(Unit, row.unit_id).symbol if row.unit_id and has_permission(user, Permission.ARM2_UNIT_VIEW) else None}
+            for row, mk, stage in results
+        ]
+    return translated(db, operation)
+
+
 @router.get("/{identifier}/physical-work/{op_id}/cell-versions")
 def list_distributions(identifier: str, op_id: str, db: Db, user: Viewer,
                        offset: Annotated[int, Query(ge=0, le=1000000)] = 0):

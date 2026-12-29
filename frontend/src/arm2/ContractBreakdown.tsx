@@ -36,21 +36,22 @@ const columns: Record<ContractSection, {label: string; value: (row: Row) => stri
     {label: 'Позиция субподряда', value: r => r.subcontract_position}],
 };
 
-export default function ContractBreakdown({base, section, contractVersion, editable, can, changed}: {
-  base: string; section: ContractSection; contractVersion: number; editable: boolean; can: Can; changed: () => void;
+export default function ContractBreakdown({base, section, contractVersion, editable, can, changed, subcontract}: {
+  base: string; section: ContractSection; contractVersion: number; editable: boolean; can: Can; changed: () => void; subcontract: boolean;
 }) {
   const [picked, setPicked] = useState('');
   const [expanded, setExpanded] = useState('');
   const [offset, setOffset] = useState(0);
   const related = section === 'links';
-  const revisions = useLoad(signal => related ? Promise.resolve([]) : detail<Revision[]>(base + '/revisions', signal), [base, related, contractVersion]);
+  const needsRevision = !related || subcontract;
+  const revisions = useLoad(signal => needsRevision ? detail<Revision[]>(base + '/revisions', signal) : Promise.resolve([]), [base, needsRevision, contractVersion]);
   const revision = picked || revisions.data?.find(row => row.state === 'APPROVED')?.id || revisions.data?.[0]?.id || '';
   const selected = revisions.data?.find(row => row.id === revision);
   const query = related ? base + '/links' : revision ? base + '/revisions/' + revision + '/conditions/' + section : '';
   const data = useLoad(signal => query ? detail<Page>(query + '?offset=' + offset, signal) : Promise.resolve(undefined), [query, offset, contractVersion]);
 
   return <section aria-label={sectionNames[section]}>
-    {!related && !!revisions.data?.length && <label className="arm2-field">Редакция договора<select value={revision}
+    {needsRevision && !!revisions.data?.length && <label className="arm2-field">Редакция договора<select value={revision}
       onChange={event => {setPicked(event.target.value); setOffset(0); setExpanded('');}}>
       {revisions.data.map(row => <option value={row.id} key={row.id}>
         {row.basis_kind === 'ORIGINAL' ? 'Основной договор' : 'Соглашение'} · {dateText(row.document_date)} · {status[row.state]}
@@ -60,9 +61,9 @@ export default function ContractBreakdown({base, section, contractVersion, edita
     {(revisions.loading || data.loading) && <p role="status">Загружаем сведения…</p>}
     {!related && revisions.data?.length === 0 && <p>Добавьте редакцию во вкладке «Соглашения».</p>}
     {data.data?.items.length === 0 && <p>Записей пока нет.</p>}
-    {editable && selected?.state === 'DRAFT' && section !== 'links' &&
+    {editable && selected?.state === 'DRAFT' && (section !== 'links' || subcontract) &&
       <ContractConditionEditor key={revision + section} base={base} revision={revision} revisionVersion={selected.version}
-        contractVersion={contractVersion} section={section} can={can} changed={changed}/>}
+        contractVersion={contractVersion} section={section} can={can} changed={changed} subcontract={subcontract}/>}
     {!!data.data?.items.length && <div className="arm2-table arm2-catalog-table"><table>
       <thead><tr><th>Название</th>{columns[section].map(col => <th key={col.label}>{col.label}</th>)}
         {!related && <th>Применимость</th>}{section === 'quantities' && <th>Детализация</th>}</tr></thead>

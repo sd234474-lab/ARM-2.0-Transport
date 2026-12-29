@@ -75,6 +75,13 @@ _REFERENCE_ACCESS = {
     "TERR": Permission.ARM2_TERR_VIEW, "CELL": Permission.ARM2_TERR_VIEW,
     "DOCUMENT": Permission.ARM2_DOCUMENT_VIEW, "WORK": Permission.ARM2_WORK_VIEW,
 }
+_STABLE_SCOPE = {
+    "CONTRACT-OP-VALUE": {"revision_id", "op_id", "area_id"},
+    "CONTRACT-RC": {"stage_id", "source_mk_rc_id"},
+    "CONTRACT-ALLOC": {"source_mk_rc_id", "sub_rc_id"},
+    "CONTRACT-CELL-VER": {"op_id", "territory_id"},
+    "CONTRACT-CELL-ITEM": {"version_id", "cell_id"},
+}
 
 
 def require_reference_access(user, kind):
@@ -244,8 +251,9 @@ class ContractAdapter:
     def apply(self, record, values):
         if getattr(record, "state", "DRAFT") != "DRAFT":
             raise ValueError("Утверждённая версия защищена")
+        fixed_scope = _STABLE_SCOPE.get(self.kind, set()) | {"contract_id"}
         for field, value in values.items():
-            if field in {"contract_id", "version_id"} and value != getattr(record, field):
+            if field in fixed_scope and value != getattr(record, field):
                 raise ValueError("Владелец записи неизменяем")
             setattr(record, field, value)
 

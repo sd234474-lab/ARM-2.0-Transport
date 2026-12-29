@@ -16,6 +16,7 @@ from app.arm2.contract_calc import (
     Term,
     Transfer,
     applicable,
+    distribute_money,
     evaluate,
     exact,
     half_up,
@@ -110,6 +111,10 @@ def append_condition(db, user, contract, revision, group, supplied, operands):
             raise ValueError("Выберите допустимый способ расчёта") from None
         if values["scope_level"] not in {"STAGE", "AREA", "CELL"}:
             raise ValueError("Выберите уровень детализации")
+        if values["rounding_delta"] is not None and (
+            values["area_id"] is None or values["area_order"] is None or not values["rounding_reason"]
+        ):
+            raise ValueError("Для разницы округления укажите территорию, её порядок и подтверждение")
         if any(values[key] < 0 for key in ("volume", "tariff", "amount")):
             raise ValueError("Объём, тариф и стоимость должны быть неотрицательными")
         if any(values[key] is not None and values[key] > 18 for key in ("base_scale", "volume_scale", "money_scale")):
@@ -198,7 +203,7 @@ def _pick(pairs, day, calculation_date):
     return active
 
 
-def municipal_rates(db, terms, quantities):
+def municipal_rates(db, terms, quantities, *, unrounded=frozenset()):
     ops = {row.id: row for row in db.scalars(select(model.ContractOp).where(
         model.ContractOp.id.in_({term.op_id for term in quantities}),
     ))}
@@ -211,21 +216,58 @@ def municipal_rates(db, terms, quantities):
             key = row.op_id, area
             prior = operands.get(key)
             operands[key] = Operand(source.contract_id, source.unit_id, exact(row.value) + (prior.value if prior else 0))
+    def key(rc, area):
+        return rc + (":" + area if area else "")
+
+    indexes = {(row.rc_id, row.area_id) for row in terms}
+    by_id = {item.id: item for item in terms}
     formulas = {}
     for term in db.scalars(select(model.RateOperand).where(
         model.RateOperand.terms_id.in_([row.id for row in terms]),
     ).order_by(model.RateOperand.position)):
-        formulas.setdefault(term.terms_id, []).append(Term("OP" if term.op_id else "RC", term.op_id or term.rc_id,
+        identifier = term.op_id
+        if term.rc_id:
+            scope = term.area_id or by_id[term.terms_id].area_id
+            identifier = key(term.rc_id, scope if (term.rc_id, scope) in indexes else None)
+        formulas.setdefault(term.terms_id, []).append(Term("OP" if term.op_id else "RC", identifier,
                                                              Fraction(term.numerator, term.denominator), term.area_id))
-    return evaluate([
-        Rate(row.rc_id, row.contract_id, row.unit_id, Method(row.method), exact(row.tariff),
+    result = evaluate([
+        Rate(key(row.rc_id, row.area_id), row.contract_id, row.unit_id, Method(row.method), exact(row.tariff),
              tuple(formulas.get(row.id, ())), exact(row.basis if row.basis is not None else row.volume),
              Fraction(row.proportion_numerator, row.proportion_denominator)
              if row.proportion_numerator and row.proportion_denominator else None,
              exact(row.multiplicity) if row.multiplicity is not None else Fraction(1),
-             row.base_scale, row.volume_scale, row.money_scale, row.area_id)
+             row.base_scale, row.volume_scale, None if row.rc_id in unrounded else row.money_scale, row.area_id)
         for row in terms
     ], operands)
+    return {row.id: result[key(row.rc_id, row.area_id)] for row in terms}
+
+
+def _selected_municipal(db, terms, quantities):
+    obligations = {}
+    for row in terms:
+        obligations.setdefault(row.rc_id, []).append(row)
+    for records in obligations.values():
+        if len(records) > 1 and any(row.area_id is None for row in records):
+            raise ValueError("Для частичной замены требуется сопоставимый расчёт по территориям")
+    rounding = {key for key, records in obligations.items() if any(r.rounding_delta is not None for r in records)}
+    calculated = municipal_rates(db, terms, quantities, unrounded=rounding)
+    effective = {key: value.amount for key, value in calculated.items()}
+    for key in rounding:
+        records = obligations[key]
+        ordered = [row for row in records if row.area_order is not None]
+        if len(ordered) != len(records) or len({row.area_order for row in ordered}) != len(records):
+            raise ValueError("Для разницы округления требуется однозначный порядок территорий")
+        ordered.sort(key=lambda row: row.area_order)
+        delta = [row for row in records if row.rounding_delta is not None]
+        if len(delta) != 1:
+            raise ValueError("Для строки указывается одна документальная разница округления")
+        mark = delta[0]
+        items = distribute_money([(row.area_id, effective[row.id]) for row in ordered],
+            sum((exact(row.amount) for row in ordered), Fraction(0)),
+            last_area=mark.area_id, delta=exact(mark.rounding_delta), explanation=mark.rounding_reason)
+        effective.update({row.id: item.amount for row, item in zip(ordered, items, strict=True)})
+    return calculated, effective
 
 
 def _transfer(values, obligation, period):
@@ -259,17 +301,41 @@ def check_downstream(db, revision):
         model.RateTerms.revision_id == revision.id, model.RateTerms.supersedes_id.is_not(None),
     ))
     for term in terms:
-        old_id = term.supersedes_id
+        old = db.get(model.RateTerms, term.supersedes_id)
         affected = _approved_terms(db, model.RateTerms, (
-            (model.RateTerms.source_mk_term_id == old_id)
+            (model.RateTerms.source_mk_term_id == old.id)
             & (model.RateTerms.valid_to.is_(None) | (model.RateTerms.valid_to > term.valid_from))
             & (True if term.valid_to is None else model.RateTerms.valid_from < term.valid_to)
         ))
-        if affected:
-            sub_term, _ = affected[0]
-            subcontract = db.get(model.Contract, sub_term.contract_id)
-            label = subcontract.number or subcontract.name or "без номера"
-            raise ValueError(f"Изменяемое условие используется субподрядом «{label}». Сверьте его основание и лимит передачи")
+        if not affected:
+            continue
+        sub_term, _ = affected[0]
+        subcontract = db.get(model.Contract, sub_term.contract_id)
+        label = subcontract.number or subcontract.name or "без номера"
+        if (old.area_id, old.unit_id, old.work_id, old.scope_level) != (
+            term.area_id, term.unit_id, term.work_id, term.scope_level,
+        ):
+            raise ValueError(f"Область или единица обновлённой строки несопоставима с субподрядом «{label}»")
+        allocations = _approved_terms(db, model.AllocationTerms, model.AllocationTerms.allocation_id.in_(
+            select(model.ContractAllocation.id).where(model.ContractAllocation.source_mk_rc_id == term.rc_id),
+        ))
+        window = Period(term.valid_from, term.valid_to)
+        if not allocations:
+            raise ValueError(f"Для связанного субподряда «{label}» отсутствует подтверждённая передача")
+        days = {window.start}
+        days.update(bound for row, _ in allocations for bound in (row.valid_from, row.valid_to)
+                    if bound is not None and window.contains(bound))
+        conditions = condition_entries("allocations", allocations, pending_at=revision.approved_at)
+        for day in sorted(days):
+            applicable_transfers = _pick(conditions, day, revision.effective_from)
+            transfers = [_transfer(snapshot_math(row), term.rc_id, Period(row.valid_from, row.valid_to))
+                         for row in applicable_transfers]
+            if any(not entry.access_only and entry.area != term.area_id for entry in transfers):
+                raise ValueError(f"Область передач субподряда «{label}» не сопоставима с обновлённой строкой")
+            try:
+                remaining(exact(term.volume), transfers, term.rc_id, term.area_id, day)
+            except ValueError:
+                raise ValueError(f"Обновлённый объём не покрывает утверждённые передачи субподряда «{label}»") from None
 
 
 def _subcontract_totals(db, contract, revision, day, terms, allocations, stage_totals, stage_for, now):
@@ -367,19 +433,17 @@ def preview_revision(db, contract, revision, *, now, include_details=False):
             raise ValueError("Для части периода работ нет расчётных строк")
         rates = db.scalars(select(model.ContractRc).where(model.ContractRc.id.in_([row.rc_id for row in terms])))
         stage_for = {rate.id: rate.stage_id for rate in rates}
-        if len(terms) != len({row.rc_id for row in terms}):
-            raise ValueError("Для нескольких областей одной строки требуется свод затрат по документальному основанию")
         totals = dict.fromkeys(stages, Fraction(0))
         if contract.kind == "MK":
-            computed = municipal_rates(db, terms, picked["quantities"])
+            computed, effective = _selected_municipal(db, terms, picked["quantities"])
             for row in terms:
-                result = computed[row.rc_id]
-                if result.volume != exact(row.volume) or half_up(result.amount, 2) != half_up(exact(row.amount), 2):
+                result, amount = computed[row.id], effective[row.id]
+                if result.volume != exact(row.volume) or half_up(amount, 2) != half_up(exact(row.amount), 2):
                     raise ValueError("Объём или стоимость строки расходятся с расчётом")
                 if stage_for[row.rc_id] not in stages:
                     raise ValueError("Расчётная строка действует вне своего этапа")
-                totals[stage_for[row.rc_id]] += result.amount
-                active_rates[row.id] = (result.volume, exact(row.tariff), result.amount)
+                totals[stage_for[row.rc_id]] += amount
+                active_rates[row.id] = (result.volume, exact(row.tariff), amount)
         else:
             active_rates.update(_subcontract_totals(
                 db, contract, revision, day, terms, picked["allocations"], totals, stage_for, now,

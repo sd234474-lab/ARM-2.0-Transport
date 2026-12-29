@@ -466,6 +466,79 @@ def _document_parents(*, include_contract):
             op.drop_column(table, "_contract")
 
 
+def _condition_guards():
+    op.execute("""
+        CREATE FUNCTION arm2_guard_contract_conditions() RETURNS trigger LANGUAGE plpgsql AS $$
+        DECLARE prior_state text; next_state text;
+        BEGIN
+            IF TG_OP <> 'INSERT' THEN
+                SELECT state INTO prior_state FROM arm2_contract_revisions WHERE id=OLD.revision_id FOR SHARE;
+                IF prior_state <> 'DRAFT' THEN
+                    RAISE EXCEPTION 'Cannot modify an approved contract condition' USING ERRCODE='23514';
+                END IF;
+            END IF;
+            IF TG_OP <> 'DELETE' THEN
+                SELECT state INTO next_state FROM arm2_contract_revisions WHERE id=NEW.revision_id FOR SHARE;
+                IF next_state <> 'DRAFT' THEN
+                    RAISE EXCEPTION 'Cannot add to an approved contract revision' USING ERRCODE='23514';
+                END IF;
+            END IF;
+            IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+            RETURN NEW;
+        END; $$
+    """)
+    for table in ("stage_terms", "area_terms", "rc_terms", "allocation_terms", "op_values"):
+        op.execute(
+            "CREATE TRIGGER arm2_contract_condition_guard BEFORE INSERT OR UPDATE OR DELETE ON "
+            f"arm2_contract_{table} FOR EACH ROW EXECUTE FUNCTION arm2_guard_contract_conditions()"
+        )
+    op.execute("""
+        CREATE FUNCTION arm2_guard_contract_operands() RETURNS trigger LANGUAGE plpgsql AS $$
+        DECLARE owner_state text; old_id bigint; new_id bigint;
+        BEGIN
+            IF TG_OP <> 'INSERT' THEN old_id := OLD.terms_id; END IF;
+            IF TG_OP <> 'DELETE' THEN new_id := NEW.terms_id; END IF;
+            FOR owner_state IN
+                SELECT revision.state FROM arm2_contract_revisions revision
+                JOIN arm2_contract_rc_terms terms ON terms.revision_id=revision.id
+                WHERE terms.id IN (old_id,new_id) ORDER BY revision.id FOR SHARE OF revision
+            LOOP
+                IF owner_state <> 'DRAFT' THEN
+                    RAISE EXCEPTION 'Cannot modify approved rate operands' USING ERRCODE='23514';
+                END IF;
+            END LOOP;
+            IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+            RETURN NEW;
+        END; $$
+    """)
+    op.execute("""
+        CREATE TRIGGER arm2_contract_operand_guard BEFORE INSERT OR UPDATE OR DELETE ON arm2_contract_rc_operands
+        FOR EACH ROW EXECUTE FUNCTION arm2_guard_contract_operands()
+    """)
+    op.execute("""
+        CREATE FUNCTION arm2_guard_contract_distribution() RETURNS trigger LANGUAGE plpgsql AS $$
+        DECLARE owner_state text; old_id text; new_id text;
+        BEGIN
+            IF TG_OP <> 'INSERT' THEN old_id := OLD.version_id; END IF;
+            IF TG_OP <> 'DELETE' THEN new_id := NEW.version_id; END IF;
+            FOR owner_state IN
+                SELECT state FROM arm2_contract_cell_versions WHERE id IN (old_id,new_id) ORDER BY id FOR SHARE
+            LOOP
+                IF owner_state <> 'DRAFT' THEN
+                    RAISE EXCEPTION 'Cannot modify an approved cell distribution' USING ERRCODE='23514';
+                END IF;
+            END LOOP;
+            IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+            RETURN NEW;
+        END; $$
+    """)
+    for table in ("cell_items", "cell_version_basis"):
+        op.execute(
+            "CREATE TRIGGER arm2_contract_distribution_guard BEFORE INSERT OR UPDATE OR DELETE ON "
+            f"arm2_contract_{table} FOR EACH ROW EXECUTE FUNCTION arm2_guard_contract_distribution()"
+        )
+
+
 def upgrade():
     # A full upgrade may still carry deferred FK events from the measurement seed.
     op.execute("SET CONSTRAINTS fk_arm2_unit_group_base IMMEDIATE")
@@ -479,6 +552,11 @@ def upgrade():
     op.add_column("arm2_contracts", sa.Column("revision_epoch", sa.Integer(), server_default="0", nullable=False))
     op.execute("ALTER TABLE arm2_contract_revisions ADD COLUMN authored_conditions jsonb NOT NULL DEFAULT '[]'::jsonb")
     op.execute("ALTER TABLE arm2_contract_cell_versions ADD COLUMN basis_ids jsonb NOT NULL DEFAULT '[]'::jsonb")
+    op.add_column("arm2_contract_rc_terms", sa.Column("area_order", sa.Integer()))
+    op.add_column("arm2_contract_rc_terms", sa.Column("rounding_delta", sa.Numeric()))
+    op.add_column("arm2_contract_rc_terms", sa.Column("rounding_reason", sa.String()))
+    op.create_check_constraint("ck_arm2_contract_rc_rounding_evidence", "arm2_contract_rc_terms",
+        "rounding_delta IS NULL OR (area_id IS NOT NULL AND area_order IS NOT NULL AND rounding_reason IS NOT NULL)")
     op.create_table(
         "arm2_contract_import_receipts",
         sa.Column("target", sa.String(), primary_key=True),
@@ -489,6 +567,7 @@ def upgrade():
     )
     _history(PREVIOUS_TYPES + NEW_TYPES)
     _document_parents(include_contract=True)
+    _condition_guards()
 
 
 def downgrade():
@@ -514,6 +593,9 @@ def downgrade():
     op.drop_table(receipt)
     for name in reversed(TABLES):
         op.drop_table(name)
+    op.execute("DROP FUNCTION arm2_guard_contract_conditions()")
+    op.execute("DROP FUNCTION arm2_guard_contract_operands()")
+    op.execute("DROP FUNCTION arm2_guard_contract_distribution()")
     for kind in reversed(NEW_TYPES):
         op.execute(f"DROP SEQUENCE arm2_{kind.lower().replace('-', '_')}_id_seq")
     for table in ("arm2_units", "arm2_unit_groups"):

@@ -210,6 +210,9 @@ class RateTerms(DatedTerms, Base):
     base_scale: Mapped[int | None]
     volume_scale: Mapped[int | None]
     money_scale: Mapped[int | None]
+    area_order: Mapped[int | None]
+    rounding_delta: Mapped[Decimal | None] = mapped_column(Numeric)
+    rounding_reason: Mapped[str | None]
     proportion_numerator: Mapped[int | None] = mapped_column(BigInteger)
     proportion_denominator: Mapped[int | None] = mapped_column(BigInteger)
     __table_args__ = (
@@ -219,6 +222,10 @@ class RateTerms(DatedTerms, Base):
         CheckConstraint("base_scale BETWEEN 0 AND 18 AND volume_scale BETWEEN 0 AND 18 "
                         "AND money_scale BETWEEN 0 AND 18", name="ck_arm2_contract_rc_scale"),
         CheckConstraint("volume >= 0 AND tariff >= 0 AND amount >= 0", name="ck_arm2_contract_rc_positive"),
+        CheckConstraint(
+            "rounding_delta IS NULL OR (area_id IS NOT NULL AND area_order IS NOT NULL AND rounding_reason IS NOT NULL)",
+            name="ck_arm2_contract_rc_rounding_evidence",
+        ),
     )
 
 
