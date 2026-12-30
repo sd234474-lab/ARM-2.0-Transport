@@ -15,6 +15,7 @@ from test_arm2_units import directory as directory
 from app.arm2 import contract_import, document_file_storage
 from app.arm2.contract_input import ManifestError
 from app.arm2.contract_models import Contract, ContractImportReceipt
+from app.arm2.document_file_models import DocumentFile
 from app.arm2.work_models import Work
 from app.models import User
 
@@ -241,19 +242,44 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
 
 
 def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(directory, monkeypatch, tmp_path):
-    _, db = directory
+    client, db = directory
     principal_id = db.scalar(select(User.id).where(User.login == "units-admin"))
+    kind = ok(client.post("/api/arm2/document-kinds", json={
+        "name": "Основание импорта", "applicable_object_types": ["CONTRACT"], "max_current_documents": None,
+    }), 201)
+    fake = FakeDisk(tmp_path / "import-disk")
+    monkeypatch.setattr(document_file_storage, "storage", lambda: fake)
+    monkeypatch.setenv("ARM2_DOCUMENT_DISK_ROOT", "ARM2_TEST/CONTRACTS")
+    # Windows has no O_NOFOLLOW. Only this fixture writes to its own fresh temp directory.
+    if not hasattr(contract_import.os, "O_NOFOLLOW"):
+        monkeypatch.setattr(contract_import.os, "O_NOFOLLOW", 0, raising=False)
+
+    def remove(ref, sha256):
+        stored = fake.location(ref)
+        assert hashlib.sha256(stored.read_bytes()).hexdigest() == sha256
+        stored.unlink()
+
+    fake.trash_exchange_file = remove
     evidence_file = b"synthetic evidence"
     (tmp_path / "source.txt").write_bytes(evidence_file)
+    original = pdf("original published during import")
+    (tmp_path / "original.pdf").write_bytes(original)
     evidence = {"source": "synthetic", "sheet": "контроль", "row": 1}
     path = tmp_path / "manifest.json"
     manifest = {"format": "CONTRACT-FOUNDATION-01", "target": "arm2-issue101-test",
-        "base_sha": contract_import.BASE, "reuse": [], "attachments": [], "control": [], "unresolved": [],
+        "base_sha": contract_import.BASE, "control": [], "unresolved": [],
+        "reuse": [{"key": "document-type", "kind": "DOC-KIND", "identifier": kind["id"],
+                   "witness": kind["name"], "expected_version": kind["version"], "evidence": evidence}],
+        "attachments": [{"key": "file", "file": "original.pdf", "sha256": hashlib.sha256(original).hexdigest(),
+                         "evidence": evidence}],
         "sources": [{"key": "synthetic", "file": "source.txt", "sha256": hashlib.sha256(evidence_file).hexdigest()}],
         "actions": [
             {"key": "work", "action": "work", "evidence": evidence, "values": {"name": "Уборка"}},
             {"key": "contract", "action": "contract", "evidence": evidence,
              "values": {"kind": "MK", "name": "Синтетический договор", "number": "С-1"}},
+            {"key": "signed-file", "action": "document", "parent": "contract", "evidence": evidence,
+             "values": {"name": "Подписанный договор"}, "attachments": ["file"],
+             "references": {"kind_id": {"ref": "document-type"}}},
             {"key": "error", "action": "contract", "evidence": evidence,
              "values": {"kind": "MK", "name": "Дубликат", "number": "С-1"}},
         ]}
@@ -264,14 +290,21 @@ def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(d
     monkeypatch.setattr(contract_import, "_scope", lambda *args, **kwargs: None)
     with pytest.raises(ManifestError, match="Номер договора"):
         contract_import.apply_manifest(db, path, principal_id, **target)
-    assert [db.scalar(select(func.count()).select_from(cls)) for cls in (Work, Contract, ContractImportReceipt)] == [0, 0, 0]
+    models = (Work, Contract, ContractImportReceipt, DocumentFile)
+    assert [db.scalar(select(func.count()).select_from(cls)) for cls in models] == [0, 0, 0, 0]
+    assert len(fake.uploads) == 1
+    assert not list(fake.path.iterdir())
+    assert not list(tmp_path.glob(".*.contract-upload-ledger"))
     manifest["actions"].pop()
     path.write_text(json.dumps(manifest), encoding="utf-8")
     result = contract_import.apply_manifest(db, path, principal_id, **target)
     repeat = contract_import.apply_manifest(db, path, principal_id, **target)
     assert not result["replayed"] and repeat["replayed"]
     assert result["map"] == repeat["map"]
-    assert [db.scalar(select(func.count()).select_from(cls)) for cls in (Work, Contract, ContractImportReceipt)] == [1, 1, 1]
+    assert [db.scalar(select(func.count()).select_from(cls)) for cls in models] == [1, 1, 1, 1]
+    assert len(fake.uploads) == 2
+    item = db.scalar(select(DocumentFile))
+    assert fake.location(item.storage_ref).read_bytes() == original
 
 
 def test_common_delete_protects_withdrawn_links_but_allows_never_linked_work(directory):

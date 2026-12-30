@@ -27,6 +27,7 @@ from app.arm2.deletion_relations import deletion_policies, lock_writes, register
 from app.arm2.document_file_models import DocumentFile
 from app.arm2.document_file_store import publish_prepared_revision_in_transaction
 from app.arm2.document_kind_models import DocumentKind
+from app.arm2.document_store import parent_access
 from app.arm2.ids import is_canonical_id, next_id
 from app.arm2.object_save import ObjectAuthorizationError, SaveContext
 from app.arm2.work_models import Work
@@ -121,6 +122,7 @@ class OriginalLedger:
 def _document(db, user, action, values, parent, attachments, root, ledger):
     if set(values) != {"name", "kind_id"}:
         raise ManifestError("Для документа укажите название и существующий вид")
+    parent_access(db, user, "CONTRACT", parent.id, edit=True)
     prepared = []
     for key in action.attachments:
         record = attachments[key]
