@@ -8,12 +8,20 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid5
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 
 from app.arm2 import contract_cells, contract_store
 from app.arm2 import document_file_storage as files
 from app.arm2.contract_calc import exact
-from app.arm2.contract_input import ManifestError, _verified_local, dry_run, read_manifest
+from app.arm2.contract_input import (
+    PARTY_ACTIONS,
+    ManifestError,
+    MetkaWorkInput,
+    _verified_local,
+    dry_run,
+    party_input,
+    read_manifest,
+)
 from app.arm2.contract_models import (
     Contract,
     ContractImportReceipt,
@@ -23,6 +31,8 @@ from app.arm2.contract_models import (
     StageTerms,
 )
 from app.arm2.contract_terms import preview_revision
+from app.arm2.counterparty_models import Counterparty
+from app.arm2.counterparty_store import create_counterparty
 from app.arm2.deletion_relations import deletion_policies, lock_writes, registered_models
 from app.arm2.document_file_models import DocumentFile
 from app.arm2.document_file_store import publish_prepared_revision_in_transaction
@@ -30,11 +40,15 @@ from app.arm2.document_kind_models import DocumentKind
 from app.arm2.document_store import parent_access
 from app.arm2.ids import is_canonical_id, next_id
 from app.arm2.object_save import ObjectAuthorizationError, SaveContext
+from app.arm2.organization_models import Organization
+from app.arm2.organization_store import create_organization
 from app.arm2.work_models import Work
 from app.arm2.work_store import save_work
 from app.config import settings
+from app.domain import audit
 from app.models import User, WorkType
 from app.permissions import Permission, has_permission
+from app.work_types import work_dict
 
 BASE = "e47ec95cc7ded2a8839d946a78b0bcaf54ec4f95"
 TARGET_DB = "arm2_issue101_test"
@@ -150,13 +164,65 @@ def _replace_list_refs(rows, index):
              for field, value in row.items()} for row in rows]
 
 
+def _party(db, user, action, values, correlation_id):
+    kind = PARTY_ACTIONS[action.action]
+    model, create = (Counterparty, create_counterparty) if kind == "CP" else (Organization, create_organization)
+    values = party_input(action.action, values)
+    candidates = list(db.scalars(
+        select(model).where(func.btrim(model.inn) == values["inn"]).limit(2).with_for_update()
+    ))
+    identity_fields = ["ogrn"]
+    if values["kpp"] is not None:
+        identity_fields.append("kpp")
+    if kind == "CP":
+        identity_fields.append("type")
+    if candidates:
+        row = candidates[0]
+        if len(candidates) != 1 or any((getattr(row, field) or "").strip() != values[field]
+                                       for field in identity_fields):
+            raise ManifestError(f"Дубликат или расхождение реквизитов стороны договора: {action.key}")
+        return {"id": row.id, "reused": True}
+    row = create(db, principal=user,
+                 context=SaveContext("HUMAN", str(user.id), "arm2-contract-import", correlation_id), **values)
+    return {"id": row.id, "reused": False}
+
+
+def _metka_work(db, user, action):
+    incoming = MetkaWorkInput.model_validate(action.values)
+    values = incoming.model_dump(exclude={"source_number", "source_version"})
+    values.update(id=incoming.source_number, version=incoming.source_version, description="")
+    candidates = list(db.scalars(select(WorkType).where(or_(
+        WorkType.id == incoming.source_number, WorkType.code == incoming.code,
+        WorkType.model_index == incoming.model_index, func.lower(WorkType.name) == func.lower(incoming.name),
+    )).with_for_update()))
+    if candidates:
+        row = candidates[0]
+        if len(candidates) != 1 or any(getattr(row, field) != value for field, value in values.items()):
+            raise ManifestError(f"В каталоге Метки конфликт исходного ID, кода или индекса: {action.key}")
+        return {"id": row.id, "reused": True}
+    row = WorkType(**values)
+    db.add(row)
+    db.flush()
+    audit(db, user.id, "WORK_TYPE_IMPORTED", "work_type", row.id, None, work_dict(row))
+    return {"id": row.id, "reused": False}
+
+
 def _execute(db, manifest, user, index, root, ledger):
     attachments = {entry.key: entry for entry in manifest.attachments}
+    catalogue = [action for action in manifest.actions if action.action == "metka-work-type"]
+    if catalogue:
+        if user.role != "ADMIN_OPERATOR":
+            raise ObjectAuthorizationError("Для загрузки каталога Метки требуется роль администратора")
+        db.execute(text("SELECT pg_advisory_xact_lock(7009, 1)"))
     for action in manifest.actions:
         kind = action.action
         values = {**action.values, **{key: index[ref.ref][ref.value] for key, ref in action.references.items()}}
         parent_id = index[action.parent]["id"] if action.parent else None
-        if kind == "work":
+        if kind in PARTY_ACTIONS:
+            result = _party(db, user, action, values, ledger.namespace)
+        elif kind == "metka-work-type":
+            result = _metka_work(db, user, action)
+        elif kind == "work":
             row = save_work(db, user, {"short_name": None, "unit_id": None, "parent_id": None,
                 "metka_work_type_id": None, "description": None, "archive_state": "ACTIVE", **values},
                 correlation_id=ledger.namespace)
@@ -215,6 +281,12 @@ def _execute(db, manifest, user, index, root, ledger):
             else:
                 raise ManifestError("Команда не входит в операцию первичного наполнения")
         index[action.key] = result
+    if any(not index[action.key]["reused"] for action in catalogue):
+        # Explicit source IDs do not move the serial sequence. Reserve its next value transactionally.
+        last_value, is_called = db.execute(text("SELECT last_value, is_called FROM work_types_id_seq")).one()
+        next_id = db.scalar(select(func.max(WorkType.id))) + 1
+        if last_value + int(is_called) < next_id:
+            db.execute(text("ALTER SEQUENCE work_types_id_seq RESTART WITH " + str(next_id)))
 
 
 def apply_manifest(db, path: Path, principal_id: int, *, project: str, image_sha: str, expected_sha: str):

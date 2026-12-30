@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError, model_validator
 
 from app.arm2.contract_calc import exact
+from app.arm2.counterparty_rules import LEGAL, PERSON, optional_digits
 from app.arm2.document_file_storage import content_type, digest
 from app.arm2.ids import is_canonical_id
 
@@ -20,10 +21,13 @@ Key = Annotated[StrictStr, Field(pattern=KEY)]
 Positive = Annotated[StrictInt, Field(gt=0)]
 Text = Annotated[StrictStr, Field(min_length=1, max_length=4000)]
 ExistingKind = Literal["CP", "ORG", "UNIT", "TERR", "CELL", "DOC-KIND", "METKA-WORK"]
-Actions = Literal["work", "contract", "revision", "document", "physical-work", "condition", "approve", "distribution",
-                  "approve-distribution"]
+Actions = Literal["counterparty", "organization", "metka-work-type", "work", "contract", "revision", "document", "physical-work",
+                  "condition", "approve", "distribution", "approve-distribution"]
 
-_OUTPUTS = {"work": "WORK", "contract": "CONTRACT", "revision": "CONTRACT-REV", "document": "DOCUMENT",
+PARTY_ACTIONS = {"counterparty": "CP", "organization": "ORG"}
+_PARTY_FIELDS = {"name", "full_name", "short_name", "legal_form", "inn", "ogrn", "kpp"}
+_OUTPUTS = {**PARTY_ACTIONS, "metka-work-type": "METKA-WORK", "work": "WORK", "contract": "CONTRACT",
+            "revision": "CONTRACT-REV", "document": "DOCUMENT",
             "physical-work": "CONTRACT-OP", "approve": "CONTRACT-REV", "distribution": "CONTRACT-CELL-VER",
             "approve-distribution": "CONTRACT-CELL-VER"}
 _CONDITION_OUTPUTS = {"stages": "CONTRACT-STAGE", "areas": "CONTRACT-AREA", "rates": "CONTRACT-RC",
@@ -82,6 +86,40 @@ class Reference(StrictModel):
     value: Literal["id", "revision", "condition"] = "id"
 
 
+def party_input(action, values):
+    allowed = _PARTY_FIELDS
+    if action == "counterparty":
+        allowed = allowed | {"type", "last_name", "first_name", "middle_name"}
+    if set(values) - allowed or not isinstance(values.get("name"), str) or not values["name"].strip():
+        raise ValueError("Укажите подтверждённые реквизиты стороны договора")
+    inn = optional_digits(values.get("inn"), "inn", (10, 12))
+    ogrn = optional_digits(values.get("ogrn"), "ogrn", (13, 15))
+    kpp = optional_digits(values.get("kpp"), "kpp", (9,))
+    if not inn or not ogrn or (len(inn), len(ogrn)) not in {(10, 13), (12, 15)}:
+        raise ValueError("ИНН и ОГРН/ОГРНИП должны соответствовать типу стороны")
+    if len(inn) == 12 and kpp is not None:
+        raise ValueError("У физического лица не должно быть КПП")
+    if action == "counterparty":
+        party_type = PERSON if len(inn) == 12 else LEGAL
+        if values.get("type") != party_type:
+            raise ValueError("Укажите тип контрагента по подтверждённым реквизитам")
+        if party_type == PERSON and (values.get("legal_form") != "ИП" or not all(
+            isinstance(values.get(field), str) and values[field].strip() for field in ("last_name", "first_name")
+        )):
+            raise ValueError("Для ИП укажите ОПФ, фамилию и имя из документа")
+    return {**values, "inn": inn, "ogrn": ogrn, "kpp": kpp}
+
+
+class MetkaWorkInput(StrictModel):
+    source_number: Annotated[StrictInt, Field(ge=1, lt=2147483647)]
+    code: Annotated[StrictStr, Field(pattern=r"^[A-Z][A-Z0-9_]{0,59}$")]
+    name: Annotated[StrictStr, Field(min_length=1, max_length=100)]
+    filename_label: Annotated[StrictStr, Field(min_length=1, max_length=100)]
+    model_index: Annotated[StrictInt, Field(ge=0, le=2147483647)]
+    sort_order: Annotated[StrictInt, Field(ge=1, le=2147483647)]
+    source_version: Annotated[StrictInt, Field(ge=1, le=2147483647)]
+
+
 class Action(StrictModel):
     key: Key
     action: Actions
@@ -95,9 +133,20 @@ class Action(StrictModel):
     items: list[dict[str, StrictStr | StrictInt | None]] = Field(default_factory=list, max_length=200)
     attachments: list[Key] = Field(default_factory=list, max_length=32)
     verified_signature: bool = False
+    classifier_evidence: Evidence | None = None
 
     @model_validator(mode="after")
     def requirements(self):
+        if self.action in PARTY_ACTIONS:
+            party_input(self.action, self.values)
+            if self.references:
+                raise ValueError("Реквизиты стороны задаются в самой операции")
+        if self.action == "metka-work-type":
+            MetkaWorkInput.model_validate(self.values)
+            if self.classifier_evidence is None or self.references:
+                raise ValueError("Индекс модели должен иметь собственное основание в пакете")
+        elif self.classifier_evidence is not None:
+            raise ValueError("Основание индекса модели относится только к каталогу Метки")
         if self.action in {"approve", "approve-distribution"} and (not self.parent or not self.verified_signature):
             raise ValueError("Approval requires a witnessed signed basis")
         if self.action == "document":
@@ -169,6 +218,11 @@ def _verified_local(root, name, witness, *, maximum):
 
 def _links(manifest):
     available = {}
+    conditions = set()
+    party_keys = set()
+    metka_keys = {row.identifier for row in manifest.reuse if row.kind == "METKA-WORK"}
+    metka_codes = set()
+    class_indices = set()
     for row in manifest.reuse:
         if row.kind == "METKA-WORK":
             valid = type(row.identifier) is int and 0 < row.identifier <= 2147483647
@@ -184,6 +238,18 @@ def _links(manifest):
             kind = _CONDITION_OUTPUTS.get(action.values.get("group"))
             if kind is None:
                 raise ManifestError("В пакете не определён вид договорного условия")
+        if action.action in PARTY_ACTIONS:
+            identity = (kind, party_input(action.action, action.values)["inn"])
+            if identity in party_keys:
+                raise ManifestError("В пакете повторяется ИНН стороны одного справочника")
+            party_keys.add(identity)
+        if action.action == "metka-work-type":
+            values = MetkaWorkInput.model_validate(action.values)
+            if values.source_number in metka_keys or values.code in metka_codes or values.model_index in class_indices:
+                raise ManifestError("В пакете повторяется ID, код или индекс вида работ Метки")
+            metka_keys.add(values.source_number)
+            metka_codes.add(values.code)
+            class_indices.add(values.model_index)
         required_parent = _PARENT_TYPE.get(action.action)
         if required_parent != available.get(action.parent) or (
             required_parent is None and action.parent is not None
@@ -202,7 +268,7 @@ def _links(manifest):
                 valid = found is not None and found == expected.get(field)
             if not valid:
                 raise ManifestError("Операция ссылается на отсутствующее основание или запись")
-            if reference.value == "condition" and available[reference.ref] != "condition":
+            if reference.value == "condition" and reference.ref not in conditions:
                 raise ManifestError("Операция ссылается на отсутствующее условие редакции")
             if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", field):
                 raise ManifestError("Некорректное поле предметной ссылки")
@@ -220,6 +286,8 @@ def _links(manifest):
                 else:
                     _value(field, value)
         available[action.key] = kind
+        if action.action == "condition":
+            conditions.add(action.key)
 
 
 _DECIMAL_FIELDS = {
@@ -257,6 +325,7 @@ def read_manifest(path: Path):
     _unique([row.key for row in manifest.attachments])
     _unique([row.key for row in manifest.control])
     evidence = [row.evidence for row in [*manifest.reuse, *manifest.actions, *manifest.control, *manifest.attachments]]
+    evidence.extend(row.classifier_evidence for row in manifest.actions if row.classifier_evidence is not None)
     if any(entry.source not in sources for entry in [*evidence, *manifest.unresolved]):
         raise ManifestError("Ключ источника не найден в манифесте")
     for item in manifest.control:

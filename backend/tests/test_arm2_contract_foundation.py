@@ -242,8 +242,17 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
 
 
 def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(directory, monkeypatch, tmp_path):
+    from app.arm2.counterparty_models import Counterparty
+    from app.arm2.counterparty_rules import LEGAL, PERSON
+    from app.arm2.organization_models import Organization
+    from app.models import WorkType
+
     client, db = directory
     principal_id = db.scalar(select(User.id).where(User.login == "units-admin"))
+    customer = ok(client.post("/api/arm2/counterparties", json={
+        "name": "Уже существующий заказчик", "type": LEGAL,
+        "inn": "0123456789", "ogrn": "0123456789012", "kpp": "012345678",
+    }), 201)
     kind = ok(client.post("/api/arm2/document-kinds", json={
         "name": "Основание импорта", "applicable_object_types": ["CONTRACT"], "max_current_documents": None,
     }), 201)
@@ -274,9 +283,26 @@ def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(d
                          "evidence": evidence}],
         "sources": [{"key": "synthetic", "file": "source.txt", "sha256": hashlib.sha256(evidence_file).hexdigest()}],
         "actions": [
-            {"key": "work", "action": "work", "evidence": evidence, "values": {"name": "Уборка"}},
+            {"key": "customer", "action": "counterparty", "evidence": evidence,
+             "values": {"name": "Другое написание имени заказчика", "type": LEGAL,
+                        "inn": "0123456789", "ogrn": "0123456789012", "kpp": "012345678"}},
+            {"key": "own-party", "action": "organization", "evidence": evidence,
+             "values": {"name": "Собственная организация", "legal_form": "ИП",
+                        "inn": "098765432101", "ogrn": "098765432109876"}},
+            {"key": "subcontractor", "action": "counterparty", "evidence": evidence,
+             "values": {"name": "ИП Тестовый", "type": PERSON, "legal_form": "ИП",
+                        "last_name": "Тестовый", "first_name": "Иван",
+                        "inn": "012345678901", "ogrn": "012345678901234"}},
+            {"key": "metka", "action": "metka-work-type", "evidence": evidence,
+             "classifier_evidence": {**evidence, "sheet": "индексы классов"},
+             "values": {"source_number": 31, "code": "TEST_WORK", "name": "Тестовый вид работ",
+                        "filename_label": "Архивное название", "model_index": 7, "sort_order": 3,
+                        "source_version": 2}},
+            {"key": "work", "action": "work", "evidence": evidence, "values": {"name": "Уборка"},
+             "references": {"metka_work_type_id": {"ref": "metka"}}},
             {"key": "contract", "action": "contract", "evidence": evidence,
-             "values": {"kind": "MK", "name": "Синтетический договор", "number": "С-1"}},
+             "values": {"kind": "MK", "name": "Синтетический договор", "number": "С-1"},
+             "references": {"customer_cp_id": {"ref": "customer"}, "contractor_org_id": {"ref": "own-party"}}},
             {"key": "signed-file", "action": "document", "parent": "contract", "evidence": evidence,
              "values": {"name": "Подписанный договор"}, "attachments": ["file"],
              "references": {"kind_id": {"ref": "document-type"}}},
@@ -285,9 +311,23 @@ def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(d
         ]}
     path.write_text(json.dumps(manifest), encoding="utf-8")
     target = {"project": "arm2-issue101-test", "image_sha": "1" * 40, "expected_sha": "1" * 40}
+    metka = manifest["actions"][3]
+    classifier_evidence = metka.pop("classifier_evidence")
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ManifestError, match="Манифест не соответствует"):
+        contract_import.dry_run(path)
+    metka["classifier_evidence"] = classifier_evidence
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert contract_import.dry_run(path)["actions"]["metka-work-type"] == 1
     with pytest.raises(ManifestError, match="целевой контур"):
         contract_import.apply_manifest(db, path, principal_id, **target)
     monkeypatch.setattr(contract_import, "_scope", lambda *args, **kwargs: None)
+    manifest["actions"][0]["values"]["kpp"] = "987654321"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ManifestError, match="расхождение реквизитов"):
+        contract_import.apply_manifest(db, path, principal_id, **target)
+    manifest["actions"][0]["values"]["kpp"] = "012345678"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(ManifestError, match="Номер договора"):
         contract_import.apply_manifest(db, path, principal_id, **target)
     models = (Work, Contract, ContractImportReceipt, DocumentFile)
@@ -295,12 +335,27 @@ def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(d
     assert len(fake.uploads) == 1
     assert not list(fake.path.iterdir())
     assert not list(tmp_path.glob(".*.contract-upload-ledger"))
+    assert db.scalar(select(func.count()).select_from(Counterparty)) == 1
+    assert db.scalar(select(func.count()).select_from(Organization)) == 0
+    assert db.get(WorkType, 31) is None
     manifest["actions"].pop()
     path.write_text(json.dumps(manifest), encoding="utf-8")
     result = contract_import.apply_manifest(db, path, principal_id, **target)
     repeat = contract_import.apply_manifest(db, path, principal_id, **target)
     assert not result["replayed"] and repeat["replayed"]
     assert result["map"] == repeat["map"]
+    assert result["map"]["customer"] == {"id": customer["id"], "reused": True}
+    assert db.get(Counterparty, customer["id"]).name == customer["name"]
+    assert db.get(Counterparty, result["map"]["subcontractor"]["id"]).inn == "012345678901"
+    assert db.get(Organization, result["map"]["own-party"]["id"]).ogrn == "098765432109876"
+    contract = db.get(Contract, result["map"]["contract"]["id"])
+    assert contract.customer_cp_id == customer["id"]
+    assert contract.contractor_org_id == result["map"]["own-party"]["id"]
+    linked_work = db.get(Work, result["map"]["work"]["id"])
+    assert linked_work.metka_work_type_id == 31
+    assert (db.get(WorkType, 31).model_index, db.get(WorkType, 31).version) == (7, 2)
+    made_after_import = ok(client.post("/api/work-types", json={"name": "После импорта", "sort_order": 1}), 201)
+    assert made_after_import["id"] > 31
     assert [db.scalar(select(func.count()).select_from(cls)) for cls in models] == [1, 1, 1, 1]
     assert len(fake.uploads) == 2
     item = db.scalar(select(DocumentFile))
