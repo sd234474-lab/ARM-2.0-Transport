@@ -1,11 +1,14 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 
 from app.organization_context import OrganizationScope, organization_scope
 from app.security_telemetry import SecurityTelemetry, VerifiedActor, identify
+
+UNVERIFIED_USER_ID = "1987654321"
 
 
 def exercise(
@@ -26,7 +29,7 @@ def exercise(
         method=method,
         client=("198.51.100.10", 1234),
         query_string=b"token=PRIVATE_TOKEN",
-        headers=[(b"cookie", b"PRIVATE_COOKIE"), (b"x-user-id", b"999")],
+        headers=[(b"cookie", b"PRIVATE_COOKIE"), (b"x-user-id", UNVERIFIED_USER_ID.encode("ascii"))],
         state=state or {},
     )
 
@@ -60,17 +63,19 @@ def exercise(
     return records, delivered
 
 
-def test_verified_identity_bytes_and_no_sensitive_content():
+def test_verified_identity_bytes_and_no_sensitive_content(monkeypatch):
+    event_id = UUID("99911111-1111-4111-8111-111111111111")
+    monkeypatch.setattr("app.security_telemetry.uuid4", lambda: event_id)
     actor = VerifiedActor(7, "owner", "11111111-1111-4111-8111-111111111111")
     rows, delivered = exercise(actor=actor, chunks=(b"PRIVATE_CONTENT", b"0123"))
     row = rows[0]
     assert row["actor_id"] == 7 and row["role"] == "owner" and row["organization"] == actor.organization
     assert row["response_bytes"] == 19 and row["complete"] and row["outcome"] == "served"
     assert [m.get("body") for m in delivered[1:]] == [b"PRIVATE_CONTENT", b"0123"]
-    assert all(
-        s not in json.dumps(row)
-        for s in ["PRIVATE_CONTENT", "PRIVATE_TOKEN", "PRIVATE_COOKIE", "999", "export.xlsx"]
-    )
+    assert row["id"] == str(event_id)
+    serialized = json.dumps(row)
+    for private_value in ("PRIVATE_CONTENT", "PRIVATE_TOKEN", "PRIVATE_COOKIE", UNVERIFIED_USER_ID, "export.xlsx"):
+        assert private_value not in serialized
 
 
 def test_unverified_claims_denied_redirect_and_disconnect_are_distinct():
