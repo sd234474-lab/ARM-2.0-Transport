@@ -12,7 +12,7 @@ from sqlalchemy.orm import aliased
 
 from app.arm2 import contract_cells
 from app.arm2 import contract_store as store
-from app.arm2.contract_calc import Period, applicable_period
+from app.arm2.contract_calc import Period, applicable_period, exact
 from app.arm2.contract_models import (
     Contract,
     ContractAllocation,
@@ -23,6 +23,7 @@ from app.arm2.contract_models import (
     ContractRc,
     ContractRevision,
     ContractStage,
+    RateOperand,
     RateTerms,
 )
 from app.arm2.contract_terms import (
@@ -340,6 +341,9 @@ def preview(identifier: str, revision_id: str, db: Db, _: Viewer):
             raise ValueError("Укажите период работ в договоре")
         report = preview_revision(db, contract, revision, now=datetime.now(UTC))
         total = report["total"]
+        report["matches_signed_amount"] = (
+            revision.signed_amount is not None and total == exact(revision.signed_amount)
+        )
         report["total"] = format(total.numerator / Decimal(total.denominator), ".2f")
         report["signed_amount"] = None if revision.signed_amount is None else format(revision.signed_amount, "f")
         return report
@@ -460,6 +464,37 @@ def condition_list(identifier: str, revision_id: str, section: Literal["stages",
         contract = store.get(db, "CONTRACT", identifier)
         revision = _revision(db, identifier, revision_id)
         return _section_data(db, user, contract, revision, section, offset)
+    return translated(db, operation)
+
+
+@router.get("/{identifier}/revisions/{revision_id}/conditions/{section}/previous")
+def previous_conditions(identifier: str, revision_id: str, section: Literal["stages", "areas", "quantities", "rates"],
+                        db: Db, user: Editor):
+    def operation():
+        contract = store.get(db, "CONTRACT", identifier)
+        revision = _revision(db, identifier, revision_id)
+        if revision.state != "DRAFT" or not revision.predecessor_id:
+            return []
+        prior = _revision(db, identifier, revision.predecessor_id)
+        histories = timeline(db, contract.id, prior, {section})[section]
+        options = []
+        for row, origin in histories:
+            if origin.state == "DRAFT":
+                continue
+            root = db.get(_RECORDS[section], getattr(row, GROUPS[section][1]))
+            values = snapshot(row)
+            for key in ("id", "contract_id", "revision_id", "version", "supersedes_id"):
+                values.pop(key, None)
+            operands = []
+            if section == "rates":
+                operands = [
+                    {key: getattr(term, key) for key in ("op_id", "rc_id", "area_id", "numerator", "denominator")}
+                    for term in db.scalars(select(RateOperand).where(RateOperand.terms_id == row.id)
+                                           .order_by(RateOperand.position))
+                ]
+            name = getattr(row, "name", None) or getattr(root, "name", None) or root.source_name
+            options.append({"id": row.id, "name": name, "values": values, "operands": operands})
+        return options
     return translated(db, operation)
 
 

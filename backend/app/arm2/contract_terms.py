@@ -91,6 +91,7 @@ def append_condition(db, user, contract, revision, group, supplied, operands):
         raise ValueError("Условие относится к другому договору")
     end = values["valid_to"]
     period = Period(values["valid_from"], end)
+    old = None
     if contract.service_from and (
         period.start < contract.service_from or contract.service_to and
         (period.end is None or (period.end - contract.service_to).days > 1)
@@ -126,11 +127,14 @@ def append_condition(db, user, contract, revision, group, supplied, operands):
             require_reference_access(user, "WORK")
             require_reference_access(user, "UNIT")
             work = get(db, "WORK", values["work_id"], write=True)
-            if work.archive_state != "ACTIVE" or work.unit_id != values["unit_id"] or not work.unit_id:
-                raise ValueError("Для количественной строки выберите действующий вид работы с единицей измерения")
-            from app.arm2.unit_store import require_active_unit
+            if not work.unit_id or work.unit_id != values["unit_id"]:
+                raise ValueError("Для количественной строки выберите вид работы с подходящей единицей измерения")
+            if old is None or old.work_id != work.id:
+                if work.archive_state != "ACTIVE":
+                    raise ValueError("Для нового назначения выберите действующий вид работы")
+                from app.arm2.unit_store import require_active_unit
 
-            require_active_unit(db, get(db, "UNIT", work.unit_id))
+                require_active_unit(db, get(db, "UNIT", work.unit_id))
         elif values["work_id"] or values["unit_id"] or values["source_mk_term_id"] is None:
             raise ValueError("Вид работы и единица субподряда определяются исходной строкой контракта")
     if group == "allocations":

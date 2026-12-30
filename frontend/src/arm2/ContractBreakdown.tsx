@@ -64,7 +64,8 @@ export default function ContractBreakdown({base, section, contractVersion, edita
     {data.data?.items.length === 0 && <p>Записей пока нет.</p>}
     {editable && selected?.state === 'DRAFT' && (section !== 'links' || subcontract) &&
       <ContractConditionEditor key={revision + section} base={base} revision={revision} revisionVersion={selected.version}
-        contractVersion={contractVersion} section={section} can={can} changed={changed} subcontract={subcontract}/>}
+        contractVersion={contractVersion} section={section} can={can} changed={changed} subcontract={subcontract}
+        amendment={selected.basis_kind === 'AMENDMENT'}/>}
     {!!data.data?.items.length && <div className="arm2-table arm2-catalog-table"><table>
       <thead><tr><th>Название</th>{columns[section].map(col => <th key={col.label}>{col.label}</th>)}
         {!related && <th>Применимость</th>}{(section === 'quantities' || section === 'rates' && !subcontract) && <th>Детализация</th>}</tr></thead>

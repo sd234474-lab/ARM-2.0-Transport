@@ -12,7 +12,7 @@ type Revision = {
 };
 type BasisDocument = {id: string; name: string};
 type BasisRevision = {id: string; number: number; files: {id: string}[]};
-type Report = {total: string; signed_amount: string | null; stage_count: number; rate_count: number};
+type Report = {total: string; signed_amount: string | null; stage_count: number; rate_count: number; matches_signed_amount: boolean};
 type Saved = {revision: Revision; contract_version: number};
 type Draft = Omit<Revision, 'id' | 'version' | 'state'>;
 const blank: Draft = {basis_kind: 'ORIGINAL', predecessor_id: null, document_date: null,
@@ -152,7 +152,7 @@ export default function ContractRevisions({base, version, editable, approve, doc
       <button type="button" disabled={busy} onClick={() => void action(async () => {
         setReport(await detail<Report>(resource + '/preview'));
       })}>Проверить расчёт</button>
-      {approve && current.state === 'DRAFT' && report && report.total === report.signed_amount &&
+      {approve && current.state === 'DRAFT' && report?.matches_signed_amount &&
         <button type="button" className="arm2-create" disabled={busy} onClick={() => void action(async () => {
           if (!window.confirm('Утвердить редакцию с проверенной суммой?')) return;
           const token = key ?? window.crypto.randomUUID();
@@ -162,6 +162,8 @@ export default function ContractRevisions({base, version, editable, approve, doc
           changed();
         })}>Утвердить редакцию</button>}
     </div>}
+    {report && report.signed_amount !== null && !report.matches_signed_amount &&
+      <p role="status">Расчётная сумма отличается от подписанной. Проверьте условия редакции.</p>}
     {report && <dl className="arm2-grid">
       <div><dt>Расчётная сумма</dt><dd>{report.total}</dd></div>
       <div><dt>Подписанная сумма</dt><dd>{report.signed_amount ?? 'Не указана'}</dd></div>

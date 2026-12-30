@@ -100,7 +100,7 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     accepted = bundle(client, doc_path)["revisions"][0]
     revision_body = {"contract_version": 1, "basis_kind": "ORIGINAL",
         "document_date": "2026-01-01", "signed_on": "2026-01-01", "effective_from": "2026-01-01",
-        "signed_amount": "18.00", "basis_document_id": doc["id"], "basis_document_revision_id": accepted["id"]}
+        "signed_amount": "18.000", "basis_document_id": doc["id"], "basis_document_revision_id": accepted["id"]}
     revision = ok(client.post(path + "/revisions", json=revision_body), 201)["revision"]
     rev_path = path + "/revisions/" + revision["id"]
     dates = {"valid_from": "2026-01-01", "valid_to": "2026-02-01", "source_locator": "Тест, приложение"}
@@ -140,7 +140,8 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
         "operands": [{"op_id": op["id"], "rc_id": None, "area_id": None, "numerator": 1, "denominator": 1}],
     }), 201)["condition"]
     report = ok(client.get(rev_path + "/preview"))
-    assert report == {"total": "18.00", "signed_amount": "18.00", "stage_count": 1, "rate_count": 2}
+    assert report == {"total": "18.00", "signed_amount": "18.000", "stage_count": 1, "rate_count": 2,
+                      "matches_signed_amount": True}
     action = {"contract_version": 8, "expected_version": 6, "key": str(uuid4())}
     result = ok(client.post(rev_path + "/approve", json=action))
     assert result == {"contract_version": 9, "revision_version": 7}
@@ -217,6 +218,11 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
         "basis_document_id": amendment_document["id"], "basis_document_revision_id": amendment_basis["id"],
         "signed_amount": "13.00"}), 201)["revision"]
     amended_path = path + "/revisions/" + amendment["id"]
+    previous_rates = ok(client.get(amended_path + "/conditions/rates/previous"))
+    assert {row["id"]: row["values"]["volume"] for row in previous_rates} == {
+        rate["condition"]["id"]: "5", cell_rate["id"]: "5.5",
+    }
+    assert ok(client.get(rev_path + "/conditions/rates/previous")) == []
     ok(client.post(amended_path + "/conditions", json={"contract_version": latest + 1, "expected_version": 1,
         "group": "stages", "values": {**dates, "stage_id": first["condition"]["stage_id"],
             "approved_amount": "13.00", "supersedes_id": first["condition"]["id"]}}), 201)

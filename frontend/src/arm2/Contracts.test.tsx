@@ -84,7 +84,9 @@ it('shows preview without granting the view-only operator approval or editing', 
   vi.mocked(api).mockImplementation(async route => {
     if (route === path) return contract;
     if (route.startsWith(path + '/revisions?')) return [revision];
-    if (route === revisionPath + '/preview') return {total: '12.50', signed_amount: '12.50', stage_count: 1, rate_count: 1};
+    if (route === revisionPath + '/preview') return {
+      total: '12.50', signed_amount: '12.500', stage_count: 1, rate_count: 1, matches_signed_amount: true,
+    };
     throw Error('Unexpected mocked route');
   });
   await mount(path + '?tab=revisions', ['arm2_contract_view']);

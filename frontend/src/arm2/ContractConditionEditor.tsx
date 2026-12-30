@@ -28,14 +28,16 @@ const fieldTypes = {
 };
 type Field = keyof typeof fieldTypes;
 type Operand = {kind: 'op_id' | 'rc_id'; id: string; area_id: string; numerator: string; denominator: string};
+type Previous = {id: number | string; name: string; values: Record<string, string | number | null>;
+  operands: {op_id: string | null; rc_id: string | null; area_id: string | null; numerator: number; denominator: number}[]};
 const blankOperand: Operand = {kind: 'op_id', id: '', area_id: '', numerator: '1', denominator: '1'};
 
-export default function ContractConditionEditor({base, revision, revisionVersion, contractVersion, section, can, changed, subcontract}: {
+export default function ContractConditionEditor({base, revision, revisionVersion, contractVersion, section, can, changed, subcontract, amendment}: {
   base: string; revision: string; revisionVersion: number; contractVersion: number;
-  section: ContractSection; can: Can; changed: () => void; subcontract: boolean;
+  section: ContractSection; can: Can; changed: () => void; subcontract: boolean; amendment: boolean;
 }) {
   const cache = useDraftCache<{entry: Entry; fields: Record<string, string>; operands: Operand[];
-    contractVersion: number; revisionVersion: number}>();
+    contractVersion: number; revisionVersion: number; previous?: Previous}>();
   const draftKey = base + '/revisions/' + revision + '/conditions/' + section;
   const [parked] = useState(() => cache.get(draftKey));
   const [entry, setEntry] = useState<Entry | undefined>(parked?.entry);
@@ -46,12 +48,16 @@ export default function ContractConditionEditor({base, revision, revisionVersion
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const [sourceSearch, setSourceSearch] = useState('');
+  const [previous, setPrevious] = useState<Previous | undefined>(parked?.previous);
   const clear = () => cache.delete(draftKey);
   const guard = useDraftGuard(Boolean(entry), () => {
     if (entry) cache.set(draftKey, {entry, fields, operands, contractVersion: versions.contract_version,
-      revisionVersion: versions.expected_version});
+      revisionVersion: versions.expected_version, previous});
   }, clear);
   const revisionPath = base + '/revisions/' + revision;
+  const previousList = useLoad(signal => amendment && entry === section
+    ? detail<Previous[]>(revisionPath + '/conditions/' + section + '/previous', signal)
+    : Promise.resolve([]), [revisionPath, amendment, entry, section]);
   const needsTerritory = entry === 'areas' && can('arm2_terr_view');
   const needsWork = entry === 'rates' && !subcontract && can('arm2_work_view');
   const needsUnits = entry === 'physical-work' && can('arm2_unit_view');
@@ -69,15 +75,31 @@ export default function ContractConditionEditor({base, revision, revisionVersion
   const sources = useLoad(signal => subcontract && (entry === 'rates' || entry === 'allocations')
     ? detail<Source[]>(base + '/sources?' + new URLSearchParams({q: sourceSearch}), signal)
     : Promise.resolve([]), [base, subcontract, entry, sourceSearch]);
-  const fail = error || territory.error || works.error || units.error || physical.error || areas.error || stages.error || rates.error || sources.error;
+  const fail = error || previousList.error || territory.error || works.error || units.error || physical.error || areas.error || stages.error || rates.error || sources.error;
   const number = (key: string) => fields[key] ? Number(fields[key]) : null;
   const set = (key: string, value: string) => setFields(current => ({...current, [key]: value}));
   const begin = (next: Entry) => {
+    setPrevious(undefined);
     setFields({method: 'DIRECT', scope: 'STAGE', value_status: 'VALUE', transfer: 'FULL'});
     setOperands([]);
     setError(undefined);
     setVersions({contract_version: contractVersion, expected_version: revisionVersion});
     setEntry(next);
+  };
+  const pickPrevious = (id: string) => {
+    const row = previousList.data?.find(option => String(option.id) === id);
+    if (!row) {
+      if (entry) begin(entry);
+      return;
+    }
+    setPrevious(row);
+    const values = Object.fromEntries(Object.entries(row.values).map(([field, value]) => [field, String(value ?? '')]));
+    setFields({...values, scope: values.scope_level || 'STAGE', value_status: values.status || 'VALUE',
+      source_term: values.source_mk_term_id || '', source_locator: '', name: row.name});
+    setOperands(row.operands.map(term => ({
+      kind: term.op_id ? 'op_id' : 'rc_id', id: term.op_id || term.rc_id || '', area_id: term.area_id || '',
+      numerator: String(term.numerator), denominator: String(term.denominator),
+    })));
   };
   const date = ['valid_from', 'valid_to'];
   const field = (key: Field, required = false) => <label key={key} className="arm2-field">{fieldTypes[key]}
@@ -94,25 +116,32 @@ export default function ContractConditionEditor({base, revision, revisionVersion
       return;
     }
     const dates = {valid_from: fields.valid_from, valid_to: fields.valid_to || null, source_locator: fields.source_locator};
+    const replace = previous ? {supersedes_id: previous.id} : {};
     if (entry === 'stages') {
       await api(revisionPath + '/conditions', 'POST', {...versions, group: entry,
-        identity: {name: fields.name, number: fields.number}, values: {...dates, approved_amount: decimal(fields.approved_amount)}});
+        identity: previous ? undefined : {name: fields.name, number: fields.number},
+        values: {...dates, ...replace, ...(previous ? {stage_id: previous.values.stage_id} : {}),
+          approved_amount: decimal(fields.approved_amount)}});
     } else if (entry === 'areas') {
       await api(revisionPath + '/conditions', 'POST', {...versions, group: entry,
-        identity: {source_name: fields.name, source_locator: fields.source_locator, territory_id: fields.territory_id}, values: dates});
+        identity: previous ? undefined : {source_name: fields.name, source_locator: fields.source_locator, territory_id: fields.territory_id},
+        values: {...dates, ...replace, ...(previous ? {area_id: previous.values.area_id} : {})}});
     } else if (entry === 'quantities') {
       await api(revisionPath + '/conditions', 'POST', {...versions, group: entry,
-        values: {...dates, op_id: fields.op_id, area_id: fields.area_id, status: fields.value_status,
+        values: {...dates, op_id: previous?.values.op_id ?? fields.op_id, area_id: previous?.values.area_id ?? fields.area_id, status: fields.value_status,
           value: fields.value_status === 'MISSING' ? null : fields.value_status === 'EXPLICIT_ZERO' ? '0' : decimal(fields.value),
-          printed_total: null, supersedes_id: null}});
+          printed_total: previous?.values.printed_total ?? null, supersedes_id: previous?.id ?? null}});
     } else if (entry === 'rates') {
       const work = works.data?.find(row => row.id === fields.work_id);
       const source = sources.data?.find(row => String(row.id) === fields.source_term);
-      if (subcontract && !source) throw Error('Выберите исходную строку муниципального контракта');
+      if (subcontract && !source && !previous?.values.source_mk_term_id) throw Error('Выберите исходную строку муниципального контракта');
       await api(revisionPath + '/conditions', 'POST', {...versions, group: entry,
-        identity: {stage_id: fields.stage_id, position: fields.number || null, source_mk_rc_id: source?.rate_id || null},
-        values: {...dates, name: fields.name, work_id: subcontract ? null : fields.work_id, unit_id: work?.unit_id || null,
-          source_mk_term_id: source?.id ?? null, coefficient: fields.coefficient ? decimal(fields.coefficient) : null,
+        identity: previous ? undefined : {stage_id: fields.stage_id, position: fields.number || null, source_mk_rc_id: source?.rate_id || null},
+        values: {...dates, ...replace, ...(previous ? {rc_id: previous.values.rc_id} : {}),
+          name: fields.name, work_id: subcontract ? null : fields.work_id,
+          unit_id: work?.unit_id || (fields.work_id === previous?.values.work_id ? previous?.values.unit_id : null) || null,
+          source_mk_term_id: source?.id ?? previous?.values.source_mk_term_id ?? null,
+          coefficient: fields.coefficient ? decimal(fields.coefficient) : null,
           method: fields.method, scope_level: fields.scope, area_id: fields.area_id || null, volume: decimal(fields.volume),
           tariff: decimal(fields.tariff), amount: decimal(fields.amount), basis: fields.basis ? decimal(fields.basis) : null,
           multiplicity: fields.multiplicity ? decimal(fields.multiplicity) : null, recurrence_text: fields.recurrence_text || null,
@@ -153,21 +182,29 @@ export default function ContractConditionEditor({base, revision, revisionVersion
   }}>
     <ErrorMessage error={fail}/>
     <fieldset disabled={busy} className="arm2-grid">
-      {entry !== 'quantities' && entry !== 'allocations' && field('name', true)}
+      {amendment && entry === section && <label className="arm2-field">Что меняется
+        <select value={previous ? String(previous.id) : ''} onChange={event => pickPrevious(event.target.value)}>
+          <option value="">Добавляется новое условие</option>
+          {previousList.data?.map(row => <option key={row.id} value={String(row.id)}>
+            {row.name} · {row.values.valid_from}{row.values.valid_to ? ' — ' + row.values.valid_to : ''}
+          </option>)}
+        </select>
+      </label>}
+      {entry !== 'quantities' && entry !== 'allocations' && (!previous || entry === 'rates') && field('name', true)}
       {entry !== 'physical-work' && <>{field('source_locator', true)}{field('valid_from', true)}{field('valid_to')}</>}
-      {entry === 'stages' && <>{field('number', true)}{field('approved_amount', true)}</>}
-      {entry === 'areas' && picker('territory_id', 'Территория справочника', territory.data?.items ?? [])}
+      {entry === 'stages' && <>{!previous && field('number', true)}{field('approved_amount', true)}</>}
+      {entry === 'areas' && !previous && picker('territory_id', 'Территория справочника', territory.data?.items ?? [])}
       {entry === 'physical-work' && picker('unit_id', 'Единица измерения',
         (units.data ?? []).flatMap(group => group.units.map(unit => ({id: unit.id, name: unit.name + ' · ' + unit.symbol}))))}
       {entry === 'quantities' && <>
-        {picker('op_id', 'Физический показатель', physical.data ?? [])}
-        {picker('area_id', 'Территория договора', areas.data?.items ?? [])}
+        {!previous && picker('op_id', 'Физический показатель', physical.data ?? [])}
+        {!previous && picker('area_id', 'Территория договора', areas.data?.items ?? [])}
         <label className="arm2-field">Значение<select value={fields.value_status} onChange={event => set('value_status', event.target.value)}>
           <option value="VALUE">Указать объём</option><option value="EXPLICIT_ZERO">Подтвердить ноль</option><option value="MISSING">Нет данных</option>
         </select></label>
         {fields.value_status === 'VALUE' && field('value', true)}
       </>}
-      {subcontract && (entry === 'rates' || entry === 'allocations') && <>
+      {subcontract && !previous && (entry === 'rates' || entry === 'allocations') && <>
         <label className="arm2-field">Поиск по номеру контракта или названию строки<input maxLength={150}
           value={sourceSearch} onChange={event => {setSourceSearch(event.target.value); set('source_term', '');}}/></label>
         {picker('source_term', 'Исходная расчётная строка', (sources.data ?? []).map(row => ({
@@ -175,7 +212,7 @@ export default function ContractConditionEditor({base, revision, revisionVersion
         })))}
       </>}
       {entry === 'rates' && <>
-        {field('number')}{picker('stage_id', 'Этап договора', stages.data?.items ?? [])}
+        {!previous && <>{field('number')}{picker('stage_id', 'Этап договора', stages.data?.items ?? [])}</>}
         {subcontract ? field('coefficient', true) : picker('work_id', 'Вид работы', (works.data ?? []).filter(row => row.unit_id))}
         {!subcontract && <label className="arm2-field">Способ расчёта<select value={fields.method} onChange={event => {
           set('method', event.target.value);
