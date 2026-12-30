@@ -1,5 +1,6 @@
 from datetime import UTC, date, datetime
 from fractions import Fraction
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +23,7 @@ from app.arm2.contract_calc import (
     remaining,
     subcontract_price,
 )
+from app.arm2.contract_terms import physical_operands
 
 
 def test_decimal_rounding_and_prices_match_source_examples():
@@ -40,6 +42,18 @@ def test_decimal_rounding_and_prices_match_source_examples():
     for unsafe in (float("nan"), 1.29, "Infinity", "1e1000"):
         with pytest.raises(CalculationError):
             exact(unsafe)
+
+
+def test_missing_area_blocks_aggregate_but_confirmed_zero_is_exact():
+    ops = {"surface": SimpleNamespace(contract_id="contract", unit_id="m2")}
+    available = SimpleNamespace(op_id="surface", area_id="north", value=Fraction(5))
+    absent = SimpleNamespace(op_id="surface", area_id="south", value=None)
+    operands = physical_operands(ops, [available, absent])
+    assert operands == {("surface", "north"): Operand("contract", "m2", Fraction(5))}
+    absent.value = Fraction(0)
+    verified = physical_operands(ops, [available, absent])
+    assert verified[("surface", None)].value == Fraction(5)
+    assert verified[("surface", "south")].value == Fraction(0)
 
 
 def test_applies_explicit_partial_replacement_and_preserves_known_at_view():

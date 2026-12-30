@@ -211,19 +211,29 @@ def _pick(pairs, day, calculation_date):
     return active
 
 
-def municipal_rates(db, terms, quantities, *, unrounded=frozenset()):
-    ops = {row.id: row for row in db.scalars(select(model.ContractOp).where(
-        model.ContractOp.id.in_({term.op_id for term in quantities}),
-    ))}
+def physical_operands(ops, quantities):
     operands = {}
+    unknown_totals = set()
     for row in quantities:
         if row.value is None:
+            unknown_totals.add((row.op_id, None))
             continue
         source = ops[row.op_id]
         for area in (None, row.area_id):
             key = row.op_id, area
             prior = operands.get(key)
             operands[key] = Operand(source.contract_id, source.unit_id, exact(row.value) + (prior.value if prior else 0))
+    for key in unknown_totals:
+        operands.pop(key, None)
+    return operands
+
+
+def municipal_rates(db, terms, quantities, *, unrounded=frozenset()):
+    ops = {row.id: row for row in db.scalars(select(model.ContractOp).where(
+        model.ContractOp.id.in_({term.op_id for term in quantities}),
+    ))}
+    operands = physical_operands(ops, quantities)
+
     def key(rc, area):
         return rc + (":" + area if area else "")
 
