@@ -245,11 +245,9 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     assert ok(client.get(sub_rev_path + "/preview"))["total"] == "4.50"
 
 
-@pytest.mark.parametrize("create_kind", [False, True])
-def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(directory, monkeypatch, tmp_path, create_kind):
+def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(directory, monkeypatch, tmp_path):
     from app.arm2.counterparty_models import Counterparty
     from app.arm2.counterparty_rules import LEGAL, PERSON
-    from app.arm2.document_kind_models import DocumentKind
     from app.arm2.organization_models import Organization
     from app.models import WorkType
 
@@ -317,11 +315,6 @@ def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(d
         ]}
     path.write_text(json.dumps(manifest), encoding="utf-8")
     target = {"project": "arm2-issue101-test", "image_sha": "1" * 40, "expected_sha": "1" * 40}
-    if create_kind:
-        manifest["reuse"] = []
-        manifest["actions"].insert(6, {"key": "document-type", "action": "contract-basis-kind", "evidence": evidence})
-    count_kinds = select(func.count()).select_from(DocumentKind)
-    before_kinds = db.scalar(count_kinds)
     metka = manifest["actions"][3]
     classifier_evidence = metka.pop("classifier_evidence")
     path.write_text(json.dumps(manifest), encoding="utf-8")
@@ -349,18 +342,12 @@ def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(d
     assert db.scalar(select(func.count()).select_from(Counterparty)) == 1
     assert db.scalar(select(func.count()).select_from(Organization)) == 0
     assert db.get(WorkType, 31) is None
-    assert db.scalar(count_kinds) == before_kinds
     manifest["actions"].pop()
     path.write_text(json.dumps(manifest), encoding="utf-8")
     result = contract_import.apply_manifest(db, path, principal_id, **target)
     repeat = contract_import.apply_manifest(db, path, principal_id, **target)
     assert not result["replayed"] and repeat["replayed"]
     assert result["map"] == repeat["map"]
-    assert db.scalar(count_kinds) == before_kinds + int(create_kind)
-    if create_kind:
-        created = db.get(DocumentKind, result["map"]["document-type"]["id"])
-        assert created.applicable_object_types == ["CONTRACT"]
-        assert created.name == "Основание договора"
     assert result["map"]["customer"] == {"id": customer["id"], "reused": True}
     assert db.get(Counterparty, customer["id"]).name == customer["name"]
     assert db.get(Counterparty, result["map"]["subcontractor"]["id"]).inn == "012345678901"

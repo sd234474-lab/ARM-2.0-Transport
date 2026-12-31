@@ -21,12 +21,12 @@ Key = Annotated[StrictStr, Field(pattern=KEY)]
 Positive = Annotated[StrictInt, Field(gt=0)]
 Text = Annotated[StrictStr, Field(min_length=1, max_length=4000)]
 ExistingKind = Literal["CP", "ORG", "UNIT", "TERR", "CELL", "DOC-KIND", "METKA-WORK"]
-Actions = Literal["counterparty", "organization", "metka-work-type", "contract-basis-kind", "work", "contract", "revision", "document", "physical-work",
+Actions = Literal["counterparty", "organization", "metka-work-type", "work", "contract", "revision", "document", "physical-work",
                   "condition", "approve", "distribution", "approve-distribution"]
 
 PARTY_ACTIONS = {"counterparty": "CP", "organization": "ORG"}
 _PARTY_FIELDS = {"name", "full_name", "short_name", "legal_form", "inn", "ogrn", "kpp"}
-_OUTPUTS = {**PARTY_ACTIONS, "contract-basis-kind": "DOC-KIND", "metka-work-type": "METKA-WORK", "work": "WORK", "contract": "CONTRACT",
+_OUTPUTS = {**PARTY_ACTIONS, "metka-work-type": "METKA-WORK", "work": "WORK", "contract": "CONTRACT",
             "revision": "CONTRACT-REV", "document": "DOCUMENT",
             "physical-work": "CONTRACT-OP", "approve": "CONTRACT-REV", "distribution": "CONTRACT-CELL-VER",
             "approve-distribution": "CONTRACT-CELL-VER"}
@@ -137,8 +137,6 @@ class Action(StrictModel):
 
     @model_validator(mode="after")
     def requirements(self):
-        if self.action == "contract-basis-kind" and (self.values or self.references or self.parent):
-            raise ValueError("Для основания договора используется фиксированный вид документа")
         if self.action in PARTY_ACTIONS:
             party_input(self.action, self.values)
             if self.references:
@@ -234,8 +232,6 @@ def _links(manifest):
             raise ManifestError("Исходный идентификатор не соответствует виду существующей записи")
         available[row.key] = row.kind
     eligible = {entry.key for entry in manifest.attachments}
-    if sum(action.action == "contract-basis-kind" for action in manifest.actions) > 1:
-        raise ManifestError("Повторное создание вида документа договора")
     for action in manifest.actions:
         kind = _OUTPUTS.get(action.action)
         if action.action == "condition":
