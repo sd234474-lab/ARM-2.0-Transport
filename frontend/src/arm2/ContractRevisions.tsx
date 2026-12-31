@@ -122,7 +122,7 @@ export default function ContractRevisions({base, version, editable, approve, doc
           {revisions.data?.filter(row => row.state !== 'DRAFT').map(row => <option key={row.id} value={row.id}>{identity(row)}</option>)}
         </select></label>}
         {(['document_date', 'signed_on', 'effective_from'] as const).map((field, index) =>
-          <label className="arm2-field" key={field}>{['Дата документа', 'Дата подписания', 'Дата применимости'][index]}
+          <label className="arm2-field" key={field}>{['Дата документа', 'Дата подписания (если известна)', 'Дата применимости'][index]}
             <input type="date" value={draft[field] ?? ''} onChange={event => setDraft({...draft, [field]: event.target.value || null})}/></label>)}
         <label className="arm2-field">Подписанная сумма<input value={draft.signed_amount ?? ''} inputMode="decimal"
           onChange={event => setDraft({...draft, signed_amount: event.target.value.replace(',', '.') || null})}/></label>

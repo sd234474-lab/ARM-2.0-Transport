@@ -88,7 +88,7 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     work = ok(client.post(WORKS, json={"name": "Тестовая услуга", "unit_id": measurement["base_unit_id"]}), 201)
     contract = ok(client.post(CONTRACTS, json={
         "kind": "MK", "name": "Тестовый контракт", "number": "СИНТ-1", "subject": "Синтетический пример",
-        "customer_cp_id": cp["id"], "contractor_org_id": org["id"], "signed_on": "2026-01-01",
+        "customer_cp_id": cp["id"], "contractor_org_id": org["id"],
         "service_from": "2026-01-01", "service_to": "2026-01-31",
     }), 201)
     path = f"{CONTRACTS}/{contract['id']}"
@@ -100,7 +100,7 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     ok(accept(client, doc_path, 1, [stage(client, doc_path, pdf(), "Контракт.pdf")]))
     accepted = bundle(client, doc_path)["revisions"][0]
     revision_body = {"contract_version": 1, "basis_kind": "ORIGINAL",
-        "document_date": "2026-01-01", "signed_on": "2026-01-01", "effective_from": "2026-01-01",
+        "document_date": "2026-01-01", "effective_from": "2026-01-01",
         "signed_amount": "18.000", "basis_document_id": doc["id"], "basis_document_revision_id": accepted["id"]}
     revision = ok(client.post(path + "/revisions", json=revision_body), 201)["revision"]
     rev_path = path + "/revisions/" + revision["id"]
@@ -147,7 +147,11 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     result = ok(client.post(rev_path + "/approve", json=action))
     assert result == {"contract_version": 9, "revision_version": 7}
     assert ok(client.post(rev_path + "/approve", json=action)) == result
-    assert ok(client.get(rev_path))["state"] == "APPROVED"
+    approved = ok(client.get(rev_path))
+    assert approved["state"] == "APPROVED"
+    assert approved["signed_on"] is None
+    assert approved["document_date"] == approved["effective_from"] == "2026-01-01"
+    assert db.get(Contract, contract["id"]).signed_on is None
     with pytest.raises(IntegrityError, match="approved contract condition"), db.begin_nested():
         db.execute(text("UPDATE arm2_contract_rc_terms SET tariff=999 WHERE id=:id"), {"id": rate["condition"]["id"]})
     db.rollback()

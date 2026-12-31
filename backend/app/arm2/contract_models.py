@@ -94,7 +94,7 @@ class ContractRevision(Identity, ContractOwned, Base):
         CheckConstraint("state IN ('DRAFT','APPROVED','HISTORICAL')", name="ck_arm2_contract_revision_state"),
         CheckConstraint("(state='DRAFT' AND approved_at IS NULL) OR "
                         "(state<>'DRAFT' AND approved_at IS NOT NULL AND effective_from IS NOT NULL "
-                        "AND signed_on IS NOT NULL AND basis_document_id IS NOT NULL "
+                        "AND basis_document_id IS NOT NULL "
                         "AND basis_document_revision_id IS NOT NULL AND signed_amount IS NOT NULL)",
                         name="ck_arm2_contract_revision_approval"),
     )

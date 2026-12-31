@@ -383,9 +383,9 @@ def approve_revision(db, user, contract_id, identifier, *, version, contract_ver
         raise ObjectVersionConflictError("Редакция уже утверждена")
     if contract.archive_state != "ACTIVE" or not all((contract.number, contract.name, contract.subject,
             contract.customer_cp_id or contract.customer_org_id, contract.contractor_cp_id or contract.contractor_org_id,
-            contract.signed_on, contract.service_from, contract.service_to)):
+            contract.service_from, contract.service_to)):
         raise ValueError("Заполните реквизиты, стороны и период действия договора")
-    if not all((revision.document_date, revision.signed_on, revision.effective_from,
+    if not all((revision.document_date, revision.effective_from,
                 revision.basis_document_id, revision.basis_document_revision_id)) or revision.signed_amount is None:
         raise ValueError("Укажите подписанное основание, дату применимости и сумму")
     another = db.scalar(select(model.ContractRevision.id).where(

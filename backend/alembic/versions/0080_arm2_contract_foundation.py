@@ -237,7 +237,7 @@ DDL = (
     FOREIGN KEY(predecessor_id, contract_id) REFERENCES arm2_contract_revisions (id, contract_id) DEFERRABLE INITIALLY DEFERRED,
     CONSTRAINT ck_arm2_contract_basis CHECK ((basis_kind='ORIGINAL' AND predecessor_id IS NULL) OR (basis_kind='AMENDMENT' AND predecessor_id IS NOT NULL)),
     CONSTRAINT ck_arm2_contract_revision_state CHECK (state IN ('DRAFT','APPROVED','HISTORICAL')),
-    CONSTRAINT ck_arm2_contract_revision_approval CHECK ((state='DRAFT' AND approved_at IS NULL) OR (state<>'DRAFT' AND approved_at IS NOT NULL AND effective_from IS NOT NULL AND signed_on IS NOT NULL AND basis_document_id IS NOT NULL AND basis_document_revision_id IS NOT NULL AND signed_amount IS NOT NULL)),
+    CONSTRAINT ck_arm2_contract_revision_approval CHECK ((state='DRAFT' AND approved_at IS NULL) OR (state<>'DRAFT' AND approved_at IS NOT NULL AND effective_from IS NOT NULL AND basis_document_id IS NOT NULL AND basis_document_revision_id IS NOT NULL AND signed_amount IS NOT NULL)),
     FOREIGN KEY(basis_document_id) REFERENCES arm2_documents (id),
     FOREIGN KEY(basis_document_revision_id) REFERENCES arm2_document_revisions (id),
     FOREIGN KEY(contract_id) REFERENCES arm2_contracts (id)
