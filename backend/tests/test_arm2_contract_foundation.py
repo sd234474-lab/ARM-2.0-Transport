@@ -89,7 +89,7 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     contract = ok(client.post(CONTRACTS, json={
         "kind": "MK", "name": "Тестовый контракт", "number": "СИНТ-1", "subject": "Синтетический пример",
         "customer_cp_id": cp["id"], "contractor_org_id": org["id"],
-        "service_from": "2026-01-01", "service_to": "2026-01-31",
+        "service_from": "2026-01-01", "service_to": "2026-01-31", "term_end": "2026-02-10",
     }), 201)
     path = f"{CONTRACTS}/{contract['id']}"
     kind = ok(client.post("/api/arm2/document-kinds", json={
@@ -105,14 +105,21 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     revision = ok(client.post(path + "/revisions", json=revision_body), 201)["revision"]
     rev_path = path + "/revisions/" + revision["id"]
     dates = {"valid_from": "2026-01-01", "valid_to": "2026-02-01", "source_locator": "Тест, приложение"}
-    first = ok(client.post(rev_path + "/conditions", json={"contract_version": 2, "expected_version": 1,
+    stage_command = {"contract_version": 2, "expected_version": 1,
         "group": "stages", "identity": {"number": "1", "name": "Январь"},
-        "values": {**dates, "approved_amount": "18.00"}}), 201)
-    rate = ok(client.post(rev_path + "/conditions", json={"contract_version": 3, "expected_version": 2,
+        "values": {**dates, "valid_to": "2026-02-11", "approved_amount": "18.00"}}
+    assert client.post(rev_path + "/conditions", json={**stage_command,
+        "values": {**stage_command["values"], "valid_to": "2026-02-12"}}).status_code == 422
+    first = ok(client.post(rev_path + "/conditions", json=stage_command), 201)
+    assert first["condition"]["valid_to"] == "2026-02-11"
+    rate_command = {"contract_version": 3, "expected_version": 2,
         "group": "rates", "identity": {"stage_id": first["condition"]["stage_id"], "position": "1",
                                       "source_mk_rc_id": None},
         "values": {**dates, "name": "Тестовая работа", "work_id": work["id"], "unit_id": work["unit_id"],
-                   "volume": "5", "tariff": "2.5", "amount": "12.50", "method": "DIRECT", "scope_level": "STAGE"}}), 201)
+                   "volume": "5", "tariff": "2.5", "amount": "12.50", "method": "DIRECT", "scope_level": "STAGE"}}
+    assert client.post(rev_path + "/conditions", json={**rate_command,
+        "values": {**rate_command["values"], "valid_to": "2026-02-11"}}).status_code == 422
+    rate = ok(client.post(rev_path + "/conditions", json=rate_command), 201)
     assert rate["revision_version"] == 3
     points = "/api/arm2/territories"
     territory = ok(client.post(points + "/TERR", json={"name": "Испытательная территория", "valid_from": "2026-01-01"}), 201)

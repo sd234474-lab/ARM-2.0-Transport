@@ -92,11 +92,14 @@ def append_condition(db, user, contract, revision, group, supplied, operands):
     end = values["valid_to"]
     period = Period(values["valid_from"], end)
     old = None
-    if contract.service_from and (
-        period.start < contract.service_from or contract.service_to and
-        (period.end is None or (period.end - contract.service_to).days > 1)
-    ):
-        raise ValueError("Условие выходит за период работ по договору")
+    # The contractual stage can include acceptance after the last day of services.
+    latest = contract.service_to
+    if group == "stages" and contract.term_end is not None:
+        latest = contract.term_end
+    if ((contract.service_from and period.start < contract.service_from)
+            or (latest and (period.end is None or (period.end - latest).days > 1))):
+        raise ValueError("Этап выходит за срок договора" if group == "stages"
+                         else "Условие выходит за период работ по договору")
     if values["supersedes_id"] is not None:
         old = db.get(cls, values["supersedes_id"])
         if (old is None or old.contract_id != contract.id or getattr(old, identity_field) != identity.id
