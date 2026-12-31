@@ -100,6 +100,7 @@ def append_condition(db, user, contract, revision, group, supplied, operands):
             or (latest and (period.end is None or (period.end - latest).days > 1))):
         raise ValueError("Этап выходит за срок договора" if group == "stages"
                          else "Условие выходит за период работ по договору")
+    old = None
     if values["supersedes_id"] is not None:
         old = db.get(cls, values["supersedes_id"])
         if (old is None or old.contract_id != contract.id or getattr(old, identity_field) != identity.id
@@ -151,6 +152,11 @@ def append_condition(db, user, contract, revision, group, supplied, operands):
             raise ValueError("Назначения создаются в договоре субподряда")
         if values["role"] not in {"QUANTIFIED_TRANSFER", "TERRITORY_ACCESS"}:
             raise ValueError("Выберите назначение связи")
+        if values["withdrawal_reason"] and (
+            old is None or old.withdrawal_reason or any(getattr(old, key) != values[key] for key in
+                ("area_id", "role", "transfer_method", "amount", "numerator", "denominator", "stage_limit"))
+        ):
+            raise ValueError("Для отмены укажите заменяемое назначение без изменения его условий")
         _transfer(values, identity.source_mk_rc_id, period)
         if values["area_id"]:
             area = get(db, "CONTRACT-AREA", values["area_id"])
@@ -215,7 +221,7 @@ def _pick(pairs, day, calculation_date):
         selected = applicable([item for _, item in pairs if item.obligation == identity],
                               identity, day, calculation_date, area=area)
         matching = next((row for row, item in scoped if item == selected), None)
-        if matching is not None:
+        if matching is not None and not getattr(matching, "withdrawal_reason", None):
             active.append(matching)
     return active
 
@@ -402,7 +408,7 @@ def geographic_breakdown(db, contract, revision, rate_id, *, day, calculation_da
         items = {}
         for quantity in physical_sources:
             cells = contract_cells.version_at(db, quantity.op_id, region.territory_id, day, calculation_date,
-                                              known_at=known_at)
+                                              known_at=known_at, area_id=area)
             if cells.basis_ids != [quantity.id]:
                 raise ValueError("Подтверждённое клеточное распределение не выделяет объём этой договорной территории")
             allocation = contract_cells.projection(db, contract, cells)
@@ -589,7 +595,13 @@ def _transferred(db, contract, revision, day, source, selected, now):
         available_by_area = _area_projection(db, source, active("quantities"), active("areas"))
     for area in areas:
         if area not in available_by_area:
-            raise ValueError("Нет подтверждённого объёма на территории передачи")
+            # FULL conveys everything applicable, including an area with no
+            # reported operands. Never infer a quantity for FIXED or SHARE.
+            if (area is None or area not in {a.area_id for a in active("areas")}
+                    or any(t.method != "FULL" for t in own if t.area == area)):
+                raise ValueError("Нет подтверждённого объёма на территории передачи")
+            remaining(Fraction(0), all_transfers, source.rc_id, area, day)
+            continue
         available = available_by_area[area]
         remaining(available, all_transfers, source.rc_id, area, day)
         assigned += available - remaining(available, own, source.rc_id, area, day)

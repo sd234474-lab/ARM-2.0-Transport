@@ -308,6 +308,34 @@ def _execute(db, manifest, user, index, root, ledger):
             db.execute(text("ALTER SEQUENCE work_types_id_seq RESTART WITH " + str(next_id)))
 
 
+def _cell_evidence(db, manifest, index):
+    from datetime import date
+
+    from app.arm2.contract_models import ContractArea, ContractOpValue
+    from app.arm2.territory_models import CellTerritoryPeriod
+
+    records = []
+    for item in manifest.cell_evidence:
+        cell = index[item.cell]["id"]
+        territory = index[item.territory]["id"]
+        if item.effective_from:
+            day = date.fromisoformat(item.effective_from)
+            link = CellTerritoryPeriod
+            if db.scalar(select(link.cell_id).where(
+                link.cell_id == cell, link.territory_id == territory, link.valid_from <= day,
+                link.valid_to.is_(None) | (link.valid_to > day),
+            )) is None:
+                raise ManifestError("Клетка не принадлежит территории на дату свидетельства")
+        basis = index[item.basis]["id"] if item.basis else None
+        if basis:
+            value = db.get(ContractOpValue, basis)
+            if value is None or value.value is not None or db.get(ContractArea, value.area_id).territory_id != territory:
+                raise ManifestError("Не подтверждено отсутствие исходного объёма")
+        records.append({**item.model_dump(), "cell": cell, "territory": territory, "basis": basis,
+                        "is_op_distribution": False})
+    return records
+
+
 def apply_manifest(db, path: Path, principal_id: int, *, project: str, image_sha: str, expected_sha: str):
     """Call only from the isolated target with independently verified runtime labels."""
     manifest, fingerprint = read_manifest(path)
@@ -336,6 +364,8 @@ def apply_manifest(db, path: Path, principal_id: int, *, project: str, image_sha
         _execute(db, manifest, user, index, path.parent.resolve(), ledger)
         result = {"manifest_sha256": fingerprint, "map": index, "created_commands": len(manifest.actions),
                   "verified_existing": len(manifest.reuse)}
+        if manifest.cell_evidence:
+            result["cell_evidence"] = _cell_evidence(db, manifest, index)
         db.add(ContractImportReceipt(target=manifest.target, manifest_sha256=fingerprint,
                                      principal_id=user.id, result=result))
         db.commit()

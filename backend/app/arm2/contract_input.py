@@ -178,6 +178,37 @@ class Expected(StrictModel):
                      "op_value", "cell_basis", "cell_remaining", "stage_amount"] | None = None
 
 
+class CellEvidence(StrictModel):
+    evidence: Evidence
+    cell: Key
+    territory: Key
+    category: Literal["TEST_EQUAL", "HISTORICAL", "REFINED", "MISSING"]
+    effective_from: StrictStr | None
+    basis: Key | None = None
+    weight: StrictStr
+    mechanical_area: StrictStr | None
+    territory_total: StrictStr | None
+
+    @model_validator(mode="after")
+    def check_origin(self):
+        from datetime import date
+
+        if (self.category == "HISTORICAL") != (self.effective_from is None):
+            raise ValueError("Недопустимый период свидетельства")
+        if self.effective_from is not None:
+            date.fromisoformat(self.effective_from)
+        missing = self.category == "MISSING"
+        if missing != (self.basis is not None) or missing != (self.mechanical_area is None) or (
+            missing != (self.territory_total is None)
+        ):
+            raise ValueError("Неполное свидетельство распределения")
+        if not 0 <= exact(self.weight) <= 1 or any(
+            exact(v) < 0 for v in (self.mechanical_area, self.territory_total) if v is not None
+        ):
+            raise ValueError("Проверьте вес и площадь")
+        return self
+
+
 class Manifest(StrictModel):
     format: Literal["CONTRACT-FOUNDATION-01"]
     target: Literal["arm2-issue101-test"]
@@ -187,6 +218,7 @@ class Manifest(StrictModel):
     attachments: list[Attachment] = Field(max_length=200)
     actions: list[Action] = Field(min_length=1, max_length=2000)
     control: list[Expected] = Field(max_length=5000)
+    cell_evidence: list[CellEvidence] = Field(default_factory=list, max_length=2000)
     unresolved: list[Evidence] = Field(max_length=3000)
 
 
@@ -296,6 +328,12 @@ def _links(manifest):
         available[action.key] = kind
         if action.action == "condition":
             conditions.add(action.key)
+    _unique([(item.cell, item.category == "HISTORICAL", item.basis) for item in manifest.cell_evidence])
+    for item in manifest.cell_evidence:
+        if available.get(item.cell) != "CELL" or available.get(item.territory) != "TERR" or (
+            item.basis is not None and available.get(item.basis) != "CONTRACT-OP-VALUE"
+        ):
+            raise ManifestError("Неизвестный источник свидетельства о клетке")
 
 
 _DECIMAL_FIELDS = {
@@ -333,6 +371,7 @@ def read_manifest(path: Path):
     _unique([row.key for row in manifest.attachments])
     _unique([row.key for row in manifest.control])
     evidence = [row.evidence for row in [*manifest.reuse, *manifest.actions, *manifest.control, *manifest.attachments]]
+    evidence.extend(item.evidence for item in manifest.cell_evidence)
     evidence.extend(row.owner_confirmation for row in manifest.actions if row.owner_confirmation is not None)
     evidence.extend(row.classifier_evidence for row in manifest.actions if row.classifier_evidence is not None)
     if any(entry.source not in sources for entry in [*evidence, *manifest.unresolved]):

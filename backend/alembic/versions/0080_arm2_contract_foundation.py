@@ -257,6 +257,7 @@ DDL = (
     denominator BIGINT,
     amount NUMERIC,
     stage_limit NUMERIC,
+    withdrawal_reason VARCHAR,
     revision_id VARCHAR NOT NULL,
     valid_from DATE NOT NULL,
     valid_to DATE,

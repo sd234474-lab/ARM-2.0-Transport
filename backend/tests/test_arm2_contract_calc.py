@@ -231,3 +231,32 @@ def test_money_residue_applies_only_at_last_explicit_area_with_evidence():
         distribute_money(amounts, exact("3.01"), last_area="north", delta=exact("-0.01"), explanation="Подтверждено")
     with pytest.raises(CalculationError, match="до распределения"):
         distribute_money(amounts, exact("3.00"), last_area="south", delta=exact("-0.02"), explanation="Существенная ошибка")
+
+
+def test_withdrawal_only_changes_selected_assignment_from_effective_day():
+    start, boundary = date(2026, 10, 16), date(2026, 12, 1)
+    now = datetime(2026, 12, 29, tzinfo=UTC)
+    old = Condition("old", "transfer", "area", Period(start, None), start, now, "contract")
+    new = Condition("end", "transfer", "area", Period(boundary, None), boundary, now.replace(day=30), "ds", "old")
+    original = SimpleNamespace(withdrawal_reason=None)
+    rows = [(original, old), (SimpleNamespace(withdrawal_reason="DS"), new)]
+    assert contract_terms._pick(rows, start, boundary) == [original]
+    assert contract_terms._pick(rows, boundary, start) == [original]
+    assert contract_terms._pick(rows, boundary, boundary) == []
+
+
+def test_separate_contract_areas_of_same_territory_do_not_supersede_each_other():
+    from app.arm2.contract_cells import _same_scope
+
+    db = SimpleNamespace(execute=lambda query: SimpleNamespace(all=lambda: [("q1", "a"), ("q2", "b")]))
+    first = SimpleNamespace(id="v1", basis_ids=["q1"], valid_from=date(2026, 10, 16), valid_to=None)
+    second = SimpleNamespace(id="v2", basis_ids=["q2"], supersedes_id=None,
+                             valid_from=first.valid_from, valid_to=None)
+    assert _same_scope(db, [first], second) == []
+    second.supersedes_id = first.id
+    with pytest.raises(ValueError, match="несовместимый состав"):
+        _same_scope(db, [first], second)
+    second.supersedes_id = None
+    second.basis_ids.append("q1")
+    with pytest.raises(ValueError, match="несовместимый состав"):
+        _same_scope(db, [first], second)

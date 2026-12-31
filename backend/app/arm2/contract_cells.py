@@ -104,11 +104,36 @@ def projection(db, contract, version):
     return {"basis": basis, "remaining": rest, "items": output, "complete": complete}
 
 
-def version_at(db, op_id, territory_id, day, calculation_date, *, known_at=None):
+def _area_scopes(db, versions):
+    ids = {key for row in versions for key in row.basis_ids}
+    areas = dict(db.execute(select(model.ContractOpValue.id, model.ContractOpValue.area_id).where(
+        model.ContractOpValue.id.in_(ids)
+    )).all())
+    if set(areas) != ids or any(not row.basis_ids for row in versions):
+        raise ValueError("Не установлена договорная территория распределения")
+    return {row.id: frozenset(areas[key] for key in row.basis_ids) for row in versions}
+
+
+def _same_scope(db, candidates, version):
+    scopes = _area_scopes(db, [*candidates, version])
+    target = scopes[version.id]
+    for row in candidates:
+        if scopes[row.id] != target and (version.supersedes_id == row.id or (
+            scopes[row.id] & target and (_window(row).contains(version.valid_from)
+                                         or _window(version).contains(row.valid_from))
+        )):
+            raise ValueError("Распределения имеют несовместимый состав договорных территорий")
+    return [row for row in candidates if scopes[row.id] == target]
+
+
+def version_at(db, op_id, territory_id, day, calculation_date, *, known_at=None, area_id=None):
     rows = db.scalars(select(model.ContractCellVersion).where(
         model.ContractCellVersion.op_id == op_id, model.ContractCellVersion.territory_id == territory_id,
         model.ContractCellVersion.state.in_(("APPROVED", "HISTORICAL")),
     )).all()
+    if area_id is not None:
+        scopes = _area_scopes(db, rows)
+        rows = [row for row in rows if area_id in scopes[row.id]]
     conditions = [
         Condition(row.id, row.op_id, row.territory_id, _window(row), row.valid_from,
                   row.approved_at, row.source_locator, row.supersedes_id)
@@ -171,6 +196,7 @@ def confirm(db, user, contract_id, version_id, expected_version, contract_versio
         model.ContractCellVersion.op_id == version.op_id, model.ContractCellVersion.territory_id == version.territory_id,
         model.ContractCellVersion.state.in_(("APPROVED", "HISTORICAL")),
     )))
+    candidates = _same_scope(db, candidates, version)
     rows = [Condition(row.id, row.op_id, row.territory_id, _window(row), row.valid_from,
                       row.approved_at or now, row.source_locator, row.supersedes_id) for row in [*candidates, version]]
     applicable_period(rows, version.op_id, _window(version), max(now.date(), version.valid_from), area=version.territory_id)

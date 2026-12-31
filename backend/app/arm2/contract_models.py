@@ -267,6 +267,7 @@ class AllocationTerms(DatedTerms, Base):
     denominator: Mapped[int | None] = mapped_column(BigInteger)
     amount: Mapped[Decimal | None] = mapped_column(Numeric)
     stage_limit: Mapped[Decimal | None] = mapped_column(Numeric)
+    withdrawal_reason: Mapped[str | None]
     __table_args__ = (
         *term_constraints("arm2_contract_allocations", "allocation_id"),
         CheckConstraint("role IN ('QUANTIFIED_TRANSFER','TERRITORY_ACCESS')", name="ck_arm2_contract_alloc_role"),
