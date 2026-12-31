@@ -489,8 +489,22 @@ def main(argv=None):
             report = dry_run(args.manifest)
     except (ManifestError, ObjectAuthorizationError) as error:
         parser.exit(2, message=f"{error}\n")
-    except Exception:
-        parser.exit(2, message="Операция остановлена. Сведения приватного пакета сохранены для проверки.\n")
+    except Exception as error:
+        # Never log exception messages, SQL parameters or private input values.
+        step = ""
+        location = ""
+        trace = error.__traceback__
+        while trace is not None:
+            frame = trace.tb_frame
+            if frame.f_code is _execute.__code__:
+                action = frame.f_locals.get("action")
+                if action is not None:
+                    step = f" {action.action}, строка источника {action.evidence.row}."
+            module = frame.f_globals.get("__name__", "")
+            if module.startswith("app.arm2.") or module == __name__:
+                location = f"{frame.f_code.co_name}:{trace.tb_lineno}"
+            trace = trace.tb_next
+        parser.exit(2, message=f"Операция остановлена.{step} {type(error).__name__} {location}\n")
     print(json.dumps(report, ensure_ascii=False))
     return 1 if args.reconcile and report["passed"] != report["total"] else 0
 

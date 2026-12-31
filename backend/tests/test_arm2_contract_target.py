@@ -22,7 +22,12 @@ def test_requires_exact_project_and_both_build_labels(monkeypatch):
         if "ps" in args:
             return next(container for container, name in service.items() if name == args[-1])
         if "image" in args:
+            assert args[-2] == '{{index .Config.Labels "org.opencontainers.image.revision"}}'
             return revision[args[-1]]
+        assert args[-2] == " | ".join([
+            '{{index .Config.Labels "com.docker.compose.' + label + '"}}'
+            for label in ("project", "service", "project.working_dir", "project.config_files")
+        ] + ["{{.Image}}"])
         return " | ".join((namespace["PROJECT"], service[args[-1]], namespace["ROOT"],
                            namespace["COMPOSE"], service[args[-1]]))
 

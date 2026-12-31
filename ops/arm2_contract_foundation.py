@@ -12,11 +12,11 @@ ROOT = "/home/arm2admin/arm2-issue101-test"
 COMPOSE = ROOT + "/compose.json"
 SHA = re.compile(r"[0-9a-f]{40}")
 CONTAINER_ID = re.compile(r"[0-9a-f]{64}")
-PROJECT_LABEL = "{{.Config.Labels.\"com.docker.compose.project\"}}"
-SERVICE_LABEL = "{{.Config.Labels.\"com.docker.compose.service\"}}"
-DIRECTORY_LABEL = "{{.Config.Labels.\"com.docker.compose.project.working_dir\"}}"
-CONFIG_LABEL = "{{.Config.Labels.\"com.docker.compose.project.config_files\"}}"
-IMAGE_VERSION = "{{.Config.Labels.\"org.opencontainers.image.revision\"}}"
+PROJECT_LABEL = "{{index .Config.Labels \"com.docker.compose.project\"}}"
+SERVICE_LABEL = "{{index .Config.Labels \"com.docker.compose.service\"}}"
+DIRECTORY_LABEL = "{{index .Config.Labels \"com.docker.compose.project.working_dir\"}}"
+CONFIG_LABEL = "{{index .Config.Labels \"com.docker.compose.project.config_files\"}}"
+IMAGE_VERSION = "{{index .Config.Labels \"org.opencontainers.image.revision\"}}"
 INSPECT = f"{PROJECT_LABEL} | {SERVICE_LABEL} | {DIRECTORY_LABEL} | {CONFIG_LABEL} | {{{{.Image}}}}"
 
 
