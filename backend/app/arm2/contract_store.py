@@ -402,7 +402,9 @@ def approve_revision(db, user, contract_id, identifier, *, version, contract_ver
             contract.customer_cp_id or contract.customer_org_id, contract.contractor_cp_id or contract.contractor_org_id,
             contract.service_from, contract.service_to)):
         raise ValueError("Заполните реквизиты, стороны и период действия договора")
-    if revision.basis_kind == "ORIGINAL" and revision.document_date is None:
+    if contract.document_date is None or (
+        revision.basis_kind == "ORIGINAL" and revision.document_date != contract.document_date
+    ):
         raise ValueError("Укажите дату основного договора")
     if not all((revision.effective_from,
                 revision.basis_document_id, revision.basis_document_revision_id)) or revision.signed_amount is None:

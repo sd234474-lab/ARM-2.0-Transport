@@ -61,6 +61,7 @@ class ContractCreate(BaseModel):
     customer_org_id: StrictStr | None = None
     contractor_cp_id: StrictStr | None = None
     contractor_org_id: StrictStr | None = None
+    document_date: date | None = None
     signed_on: date | None = None
     service_from: date | None = None
     service_to: date | None = None

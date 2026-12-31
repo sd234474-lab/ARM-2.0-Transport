@@ -13,7 +13,7 @@ from test_arm2_units import GROUPS, group, login_as, unit
 from test_arm2_units import directory as directory
 
 from app.arm2 import contract_import, document_file_storage
-from app.arm2.contract_input import ManifestError
+from app.arm2.contract_input import Action, ManifestError
 from app.arm2.contract_models import Contract, ContractImportReceipt
 from app.arm2.document_file_models import DocumentFile
 from app.arm2.work_models import Work
@@ -21,6 +21,17 @@ from app.models import User
 
 WORKS = "/api/arm2/works"
 CONTRACTS = "/api/arm2/contract"
+
+
+def test_owner_confirmation_is_not_a_verified_signature():
+    evidence = {"source": "decision", "sheet": "Применимость", "row": 1}
+    request = {"action": "approve", "key": "ok", "parent": "rev", "evidence": evidence}
+    with pytest.raises(ValueError, match="подтверждение владельца"):
+        Action.model_validate(request)
+    request["owner_confirmation"] = evidence
+    assert Action.model_validate(request).verified_signature is False
+    with pytest.raises(ValueError, match="фактическое основание"):
+        Action.model_validate({**request, "verified_signature": True})
 
 
 def test_work_hierarchy_versions_and_unit_archive(directory):
@@ -91,6 +102,7 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
         "kind": "MK", "name": "Тестовый контракт", "number": "СИНТ-1", "subject": "Синтетический пример",
         "customer_cp_id": cp["id"], "contractor_org_id": org["id"],
         "service_from": "2026-01-01", "service_to": "2026-01-31", "term_end": "2026-02-10",
+        "document_date": "2026-01-01",
     }), 201)
     path = f"{CONTRACTS}/{contract['id']}"
     kind = ok(client.post("/api/arm2/document-kinds", json={
@@ -106,6 +118,7 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     revision_body = {"contract_version": 1, "basis_kind": "ORIGINAL",
         "document_date": "2026-01-01", "effective_from": "2026-01-01",
         "signed_amount": "18.000", "basis_document_id": doc["id"], "basis_document_revision_id": accepted["id"]}
+    assert contract["document_date"] == "2026-01-01" and contract["signed_on"] is None
     initial = {**revision_body, "basis_kind": "AMENDMENT", "document_date": "2026-01-21"}
     if from_amendment:
         assert client.post(path + "/revisions", json={**initial, "effective_from": "2026-01-02"}).status_code == 422
@@ -204,7 +217,7 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     db.rollback()
     subcontract = ok(client.post(CONTRACTS, json={
         "kind": "SUB", "name": "Испытательный субподряд", "number": "СИНТ-1-1", "subject": "Синтетический пример",
-        "customer_org_id": org["id"], "contractor_cp_id": cp["id"], "signed_on": "2026-01-01",
+        "customer_org_id": org["id"], "contractor_cp_id": cp["id"], "document_date": "2026-01-01",
         "service_from": "2026-01-01", "service_to": "2026-01-31",
     }), 201)
     sub_path = f"{CONTRACTS}/{subcontract['id']}"

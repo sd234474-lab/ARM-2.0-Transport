@@ -133,6 +133,7 @@ class Action(StrictModel):
     items: list[dict[str, StrictStr | StrictInt | None]] = Field(default_factory=list, max_length=200)
     attachments: list[Key] = Field(default_factory=list, max_length=32)
     verified_signature: bool = False
+    owner_confirmation: Evidence | None = None
     classifier_evidence: Evidence | None = None
 
     @model_validator(mode="after")
@@ -149,8 +150,11 @@ class Action(StrictModel):
                 raise ValueError("Индекс модели должен иметь собственное основание в пакете")
         elif self.classifier_evidence is not None:
             raise ValueError("Основание индекса модели относится только к каталогу Метки")
-        if self.action in {"approve", "approve-distribution"} and (not self.parent or not self.verified_signature):
-            raise ValueError("Approval requires a witnessed signed basis")
+        approval = self.action in {"approve", "approve-distribution"}
+        if approval and (not self.parent or not (self.verified_signature or self.owner_confirmation)):
+            raise ValueError("Для утверждения требуется проверенная подпись или подтверждение владельца")
+        if self.owner_confirmation and (not approval or self.verified_signature):
+            raise ValueError("Укажите фактическое основание утверждения")
         if self.action == "document":
             if not self.parent or not self.attachments or len(set(self.attachments)) != len(self.attachments):
                 raise ValueError("Document actions require unique originals")
@@ -329,6 +333,7 @@ def read_manifest(path: Path):
     _unique([row.key for row in manifest.attachments])
     _unique([row.key for row in manifest.control])
     evidence = [row.evidence for row in [*manifest.reuse, *manifest.actions, *manifest.control, *manifest.attachments]]
+    evidence.extend(row.owner_confirmation for row in manifest.actions if row.owner_confirmation is not None)
     evidence.extend(row.classifier_evidence for row in manifest.actions if row.classifier_evidence is not None)
     if any(entry.source not in sources for entry in [*evidence, *manifest.unresolved]):
         raise ManifestError("Ключ источника не найден в манифесте")

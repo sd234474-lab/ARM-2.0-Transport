@@ -51,6 +51,7 @@ class Contract(Identity, Base):
     customer_org_id: Mapped[str | None] = mapped_column(String, ForeignKey("arm2_organizations.id"), index=True)
     contractor_cp_id: Mapped[str | None] = mapped_column(String, ForeignKey("arm2_counterparties.id"), index=True)
     contractor_org_id: Mapped[str | None] = mapped_column(String, ForeignKey("arm2_organizations.id"), index=True)
+    document_date: Mapped[date | None]
     signed_on: Mapped[date | None]
     service_from: Mapped[date | None]
     service_to: Mapped[date | None]

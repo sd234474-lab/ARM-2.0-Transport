@@ -48,6 +48,7 @@ DDL = (
     customer_org_id VARCHAR,
     contractor_cp_id VARCHAR,
     contractor_org_id VARCHAR,
+    document_date DATE,
     signed_on DATE,
     service_from DATE,
     service_to DATE,

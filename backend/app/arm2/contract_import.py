@@ -293,6 +293,12 @@ def _execute(db, manifest, user, index, root, ledger):
                 result = {"id": version.id}
             else:
                 raise ManifestError("Команда не входит в операцию первичного наполнения")
+        if action.owner_confirmation is not None:
+            confirmation = action.owner_confirmation
+            result["owner_confirmation"] = {
+                **confirmation.model_dump(),
+                "sha256": next(item.sha256 for item in manifest.sources if item.key == confirmation.source),
+            }
         index[action.key] = result
     if any(not index[action.key]["reused"] for action in catalogue):
         # Explicit source IDs do not move the serial sequence. Reserve its next value transactionally.

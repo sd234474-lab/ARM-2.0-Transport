@@ -18,11 +18,11 @@ const base = '/arm2/contract';
 const kinds = [{value: 'MK', label: 'Муниципальный контракт'}, {value: 'SUB', label: 'Субподряд'}];
 const states = [{value: 'ACTIVE', label: 'Действующий'}, {value: 'ARCHIVED', label: 'Архивный'}];
 const fields = {
-  number: 'Номер договора', name: 'Название', subject: 'Предмет договора', signed_on: 'Дата заключения',
+  number: 'Номер договора', name: 'Название', subject: 'Предмет договора', document_date: 'Дата заключения', signed_on: 'Дата подписания',
   service_from: 'Начало работ', service_to: 'Окончание работ', term_end: 'Срок действия',
   ikz: 'ИКЗ', eis_url: 'Ссылка на ЕИС', note: 'Примечание',
 };
-const dateFields = new Set(['signed_on', 'service_from', 'service_to', 'term_end']);
+const dateFields = new Set(['document_date', 'signed_on', 'service_from', 'service_to', 'term_end']);
 type Contract = RecordData & {
   kind: 'MK' | 'SUB'; archive_state: 'ACTIVE' | 'ARCHIVED'; customer_name?: string | null;
   contractor_name?: string | null; display_name?: string; approved_price?: string | null;
