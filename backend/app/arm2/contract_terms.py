@@ -114,6 +114,12 @@ def append_condition(db, user, contract, revision, group, supplied, operands):
             Method(values["method"])
         except ValueError:
             raise ValueError("Выберите допустимый способ расчёта") from None
+        ratio = values["proportion_numerator"], values["proportion_denominator"]
+        if values["method"] == Method.PROPORTIONAL_STAGE:
+            if not all(ratio) or ratio[0] > ratio[1]:
+                raise ValueError("Укажите положительную долю этапа не больше единицы")
+        elif ratio != (None, None):
+            raise ValueError("Доля этапа допустима только для пропорционального расчёта")
         if values["scope_level"] not in {"STAGE", "AREA", "CELL"}:
             raise ValueError("Выберите уровень детализации")
         if values["rounding_delta"] is not None and (
@@ -302,6 +308,40 @@ def _selected_municipal(db, terms, quantities, *, completed=()):
     return calculated, effective
 
 
+def _area_volumes(source, terms, quantities, applicable_areas):
+    if source.scope_level == "STAGE" or not terms or any(t.rc_id for t in terms):
+        raise ValueError("У строки нет территориальной физической базы")
+    by_key = {(q.op_id, q.area_id): q for q in quantities}
+    areas = {source.area_id} if source.area_id else applicable_areas
+    if not areas <= applicable_areas:
+        raise ValueError("Территория строки неприменима")
+    amounts = {}
+    for area in areas:
+        values = []
+        for term in terms:
+            if term.area_id is not None and term.area_id != area:
+                continue
+            row = by_key.get((term.op_id, area))
+            if row is None:
+                raise ValueError("Не задана применимость показателя к территории")
+            if row.value is not None:
+                values.append(exact(row.value) * Fraction(term.numerator, term.denominator))
+        if values:
+            amounts[area] = sum(values, Fraction(0))
+    total = sum(amounts.values(), Fraction(0))
+    base = half_up(total, source.base_scale)
+    multiplier = exact(source.multiplicity) if source.multiplicity is not None else Fraction(1)
+    volume = half_up(base * multiplier, source.volume_scale)
+    if volume != exact(source.volume):
+        raise ValueError("Территориальная база не соответствует объёму строки")
+    return {area: value * volume / total if total else Fraction(0) for area, value in amounts.items()}
+
+
+def _area_projection(db, source, quantities, areas):
+    terms = list(db.scalars(select(model.RateOperand).where(model.RateOperand.terms_id == source.id)))
+    return _area_volumes(source, terms, quantities, {a.area_id for a in areas})
+
+
 def geographic_breakdown(db, contract, revision, rate_id, *, day, calculation_date, level, area_id=None, known_at=None):
     from app.arm2 import contract_cells
 
@@ -312,7 +352,8 @@ def geographic_breakdown(db, contract, revision, rate_id, *, day, calculation_da
         if originating_revision.approved_at is not None
         and (known_at is None or originating_revision.approved_at <= known_at)],
         pending_at=revision.approved_at) for name, rows in raw.items()}
-    areas = _pick(active["areas"], day, calculation_date)
+    all_areas = areas = _pick(active["areas"], day, calculation_date)
+    projections = {}
     if area_id:
         areas = [row for row in areas if row.area_id == area_id]
     area_keys = {row.area_id for row in areas}
@@ -344,8 +385,16 @@ def geographic_breakdown(db, contract, revision, rate_id, *, day, calculation_da
         current_quantities = [row for row in amounts if row.area_id == area]
         graph, physical_sources = _relevant_quantities(db, rates, target, current_quantities)
         if level == "AREA":
-            result = municipal_rates(db, graph, physical_sources)[target.id]
-            selected.append({"area": area, "volume": result.volume, "cost": result.amount})
+            if target.area_id is None:
+                if target.id not in projections:
+                    projections[target.id] = _area_projection(db, target, amounts, all_areas)
+                volume = projections[target.id].get(area)
+                if volume is None:
+                    continue
+                selected.append({"area": area, "volume": volume, "cost": volume * exact(target.tariff)})
+            else:
+                result = municipal_rates(db, graph, physical_sources)[target.id]
+                selected.append({"area": area, "volume": result.volume, "cost": result.amount})
             continue
         region = db.get(model.ContractArea, area)
         if target.method == Method.DIRECT:
@@ -496,6 +545,7 @@ def _subcontract_totals(db, contract, revision, day, terms, allocations, stage_t
         if not current_allocations:
             raise ValueError("Для субподрядной строки не указана передача работ")
         assigned = _transferred(db, contract, revision, day, source, current_allocations, now)
+        assigned = _signed_assignment(row, assigned)
         if assigned != exact(row.volume):
             raise ValueError("Объём субподряда расходится с подтверждёнными передачами")
         stage_key = stage_for[row.rc_id]
@@ -504,6 +554,16 @@ def _subcontract_totals(db, contract, revision, day, terms, allocations, stage_t
         stage_totals[stage_key] += amount
         result[row.id] = (assigned, exact(row.tariff), amount)
     return result
+
+
+def _signed_assignment(row, assigned):
+    multiplier = exact(row.multiplicity) if row.multiplicity is not None else Fraction(1)
+    if multiplier <= 0:
+        raise ValueError("Кратность должна быть положительной")
+    base = half_up(assigned / multiplier, row.base_scale)
+    if row.basis is not None and base != exact(row.basis):
+        raise ValueError("База субподряда расходится с подтверждёнными передачами")
+    return half_up(base * multiplier, row.volume_scale)
 
 
 def _transferred(db, contract, revision, day, source, selected, now):
@@ -517,10 +577,20 @@ def _transferred(db, contract, revision, day, source, selected, now):
                             for row in others)]
     areas = {t.area for t in own if not t.access_only}
     assigned = Fraction(0)
-    for area in areas:
-        if area != source.area_id:
+    available_by_area = {source.area_id: exact(source.volume)}
+    if areas - {source.area_id}:
+        if source.area_id is not None or None in areas:
             raise ValueError("Для территории передачи нет расчётного объёма сопоставимой области")
-        available = exact(source.volume)
+        def active(group):
+            cls = GROUPS[group][0]
+            rows = _approved_terms(db, cls, cls.contract_id == source.contract_id)
+            return _pick(condition_entries(group, rows, pending_at=now), day, revision.effective_from)
+
+        available_by_area = _area_projection(db, source, active("quantities"), active("areas"))
+    for area in areas:
+        if area not in available_by_area:
+            raise ValueError("Нет подтверждённого объёма на территории передачи")
+        available = available_by_area[area]
         remaining(available, all_transfers, source.rc_id, area, day)
         assigned += available - remaining(available, own, source.rc_id, area, day)
     if any(row.stage_limit is not None and assigned > exact(row.stage_limit) for row in selected):
@@ -548,6 +618,8 @@ def preview_revision(db, contract, revision, *, now, include_details=False):
     active_stages = {}
     active_rates = {}
     seen_rates = {}
+    stage_budgets = {}
+    stage_lines = {}
     for day in boundaries:
         picked = {name: _pick(rows, day, revision.effective_from) for name, rows in groups.items()}
         stages = {row.stage_id: row for row in picked["stages"]}
@@ -558,6 +630,10 @@ def preview_revision(db, contract, revision, *, now, include_details=False):
             raise ValueError("Для части периода работ нет расчётных строк")
         rates = db.scalars(select(model.ContractRc).where(model.ContractRc.id.in_([row.rc_id for row in terms])))
         stage_for = {rate.id: rate.stage_id for rate in rates}
+        for key, stage in stages.items():
+            budget = exact(stage.approved_amount)
+            if stage_budgets.setdefault(key, budget) != budget:
+                raise ValueError("Изменение суммы этапа требует отдельного документального подтверждения")
         totals = dict.fromkeys(stages, Fraction(0))
         if contract.kind == "MK":
             completed = []
@@ -582,13 +658,20 @@ def preview_revision(db, contract, revision, *, now, include_details=False):
             active_rates.update(_subcontract_totals(
                 db, contract, revision, day, terms, picked["allocations"], totals, stage_for, now,
             ))
-        for key, row in stages.items():
-            total = half_up(totals[key], 2)
-            if total != exact(row.approved_amount):
-                raise ValueError("Сумма расчётных строк отличается от подтверждённой стоимости этапа")
-            if key in active_stages and active_stages[key] != total:
-                raise ValueError("Изменение суммы этапа требует отдельного документального подтверждения")
-            active_stages[key] = total
+        # Winter and summer can occupy different intervals of the same
+        # stage. Count a recurring obligation once across all boundaries.
+        for row in terms:
+            stage = stage_for[row.rc_id]
+            key = row.rc_id, row.area_id
+            value = active_rates[row.id]
+            if stage_lines.setdefault(stage, {}).setdefault(key, value) != value:
+                raise ValueError("Нельзя объединить разные условия одной позиции без расчёта по периодам")
+    for key, budget in stage_budgets.items():
+        lines = stage_lines.get(key, {})
+        total = half_up(sum((value[2] for value in lines.values()), Fraction(0)), 2)
+        if not lines or total != budget:
+            raise ValueError("Сумма расчётных строк отличается от подтверждённой стоимости этапа")
+        active_stages[key] = total
     response = {"total": half_up(sum(active_stages.values(), Fraction(0)), 2),
                 "stage_count": len(active_stages), "rate_count": len(active_rates)}
     if include_details:

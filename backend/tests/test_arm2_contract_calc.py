@@ -153,6 +153,46 @@ def test_two_stage_weighted_base_uses_previous_calculation(monkeypatch):
         preview()
 
 
+def test_seasonal_terms_do_not_repeat_year_round_amount(monkeypatch):
+    first, change, end = date(2026, 1, 1), date(2026, 2, 1), date(2026, 3, 1)
+    mk = SimpleNamespace(id="mk", kind="MK", service_from=first, service_to=date(2026, 2, 28))
+    rev = SimpleNamespace(id="r", effective_from=first, approved_at=None, basis_document_revision_id="basis")
+    stage = SimpleNamespace(id=1, stage_id="s", valid_from=first, valid_to=end, supersedes_id=None, approved_amount=6)
+    rates = [SimpleNamespace(id=i, rc_id=str(i), area_id=None, valid_from=a, valid_to=b, supersedes_id=None,
+                             unit_id="u", volume=i, tariff=1, amount=i)
+             for i, (a, b) in enumerate(((first, end), (first, change), (change, end)), 1)]
+    monkeypatch.setattr(contract_terms, "timeline", lambda *_: {
+        "stages": [(stage, rev)], "rates": [(row, rev) for row in rates], "quantities": []
+    })
+    monkeypatch.setattr(contract_terms, "_selected_municipal", lambda db, terms, *args, **kw: (
+        {r.id: SimpleNamespace(volume=exact(r.volume)) for r in terms}, {r.id: exact(r.amount) for r in terms}))
+    db = SimpleNamespace(scalars=lambda _: [SimpleNamespace(id=r.rc_id, stage_id="s") for r in rates])
+    assert contract_terms.preview_revision(db, mk, rev, now=datetime.now(UTC))["total"] == 6
+    stage.approved_amount = 7
+    with pytest.raises(ValueError, match="стоимости этапа"):
+        contract_terms.preview_revision(db, mk, rev, now=datetime.now(UTC))
+
+
+def test_geographic_projection_rounds_once_then_subcontract_rounds_its_own_basis():
+    source = SimpleNamespace(scope_level="CELL", area_id=None, volume="15.05", base_scale=2,
+                             volume_scale=None, multiplicity=5)
+    op = SimpleNamespace(rc_id=None, op_id="a", area_id=None, numerator=1, denominator=2)
+    rows = [SimpleNamespace(op_id="a", area_id=area, value=value)
+            for area, value in (("x", "2.008"), ("y", "4.004"), ("z", None), ("w", 0))]
+    areas = {"x", "y", "z", "w"}
+    projected = contract_terms._area_volumes(source, [op], rows, areas)
+    assert sum(projected.values()) == exact("15.05")
+    assert projected["x"] == exact("15.05") * Fraction(2008, 6012)
+    assert "z" not in projected and projected["w"] == 0
+    sub = SimpleNamespace(multiplicity=5, base_scale=2, volume_scale=None, basis="1.01")
+    assert contract_terms._signed_assignment(sub, projected["x"]) == exact("5.05")
+    with pytest.raises(ValueError, match="применимость"):
+        contract_terms._area_volumes(source, [op], rows[:-1], areas)
+    source.scope_level = "STAGE"
+    with pytest.raises(ValueError, match="территориальной"):
+        contract_terms._area_volumes(source, [op], rows, areas)
+
+
 def test_stage_limit_and_access_do_not_double_count_transfers():
     day = date(2026, 12, 1)
     period = Period(day, None)
