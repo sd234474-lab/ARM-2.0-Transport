@@ -90,7 +90,7 @@ class ContractRevision(Identity, ContractOwned, Base):
         identity("CONTRACT-REV"), UniqueConstraint("id", "contract_id"),
         same_contract("predecessor_id", "arm2_contract_revisions", deferred=True),
         CheckConstraint("(basis_kind='ORIGINAL' AND predecessor_id IS NULL) OR "
-                        "(basis_kind='AMENDMENT' AND predecessor_id IS NOT NULL)", name="ck_arm2_contract_basis"),
+                        "(basis_kind='AMENDMENT' AND (predecessor_id IS NOT NULL OR (basis_document_revision_id IS NOT NULL AND basis_document_id IS NOT NULL AND effective_from IS NOT NULL AND document_date IS NOT NULL)))", name="ck_arm2_contract_basis"),
         CheckConstraint("state IN ('DRAFT','APPROVED','HISTORICAL')", name="ck_arm2_contract_revision_state"),
         CheckConstraint("(state='DRAFT' AND approved_at IS NULL) OR "
                         "(state<>'DRAFT' AND approved_at IS NOT NULL AND effective_from IS NOT NULL "

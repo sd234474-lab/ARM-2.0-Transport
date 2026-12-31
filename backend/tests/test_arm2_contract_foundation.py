@@ -77,7 +77,8 @@ def test_contract_card_document_parent_and_access(directory):
     assert client.get(path + "/documents/" + doc["id"]).status_code == 403
 
 
-def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, tmp_path):
+@pytest.mark.parametrize("from_amendment", [False, True])
+def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, tmp_path, from_amendment):
     client, db = directory
     fake = FakeDisk(tmp_path / "disk")
     monkeypatch.setattr(document_file_storage, "storage", lambda: fake)
@@ -97,12 +98,20 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     }), 201)
     doc = ok(client.post(path + "/documents", json={"name": "Подписанный контракт", "kind_ref": kind["id"]}), 201)
     doc_path = path + "/documents/" + doc["id"]
-    ok(accept(client, doc_path, 1, [stage(client, doc_path, pdf(), "Контракт.pdf")]))
+    originals = [stage(client, doc_path, pdf(), "Контракт.pdf")]
+    if from_amendment:
+        originals.append(stage(client, doc_path, pdf("effective"), "ДС1.pdf"))
+    ok(accept(client, doc_path, 1, originals))
     accepted = bundle(client, doc_path)["revisions"][0]
     revision_body = {"contract_version": 1, "basis_kind": "ORIGINAL",
         "document_date": "2026-01-01", "effective_from": "2026-01-01",
         "signed_amount": "18.000", "basis_document_id": doc["id"], "basis_document_revision_id": accepted["id"]}
-    revision = ok(client.post(path + "/revisions", json=revision_body), 201)["revision"]
+    initial = {**revision_body, "basis_kind": "AMENDMENT", "document_date": "2026-01-21"}
+    if from_amendment:
+        assert client.post(path + "/revisions", json={**initial, "effective_from": "2026-01-02"}).status_code == 422
+    else:
+        assert client.post(path + "/revisions", json=initial).status_code == 422
+    revision = ok(client.post(path + "/revisions", json=initial if from_amendment else revision_body), 201)["revision"]
     rev_path = path + "/revisions/" + revision["id"]
     dates = {"valid_from": "2026-01-01", "valid_to": "2026-02-01", "source_locator": "Тест, приложение"}
     stage_command = {"contract_version": 2, "expected_version": 1,
@@ -157,7 +166,10 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     approved = ok(client.get(rev_path))
     assert approved["state"] == "APPROVED"
     assert approved["signed_on"] is None
-    assert approved["document_date"] == approved["effective_from"] == "2026-01-01"
+    assert approved["document_date"] == ("2026-01-21" if from_amendment else "2026-01-01")
+    assert approved["effective_from"] == "2026-01-01"
+    assert approved["predecessor_id"] is None
+    assert len(bundle(client, doc_path)["revisions"][0]["files"]) == len(originals)
     assert db.get(Contract, contract["id"]).signed_on is None
     with pytest.raises(IntegrityError, match="approved contract condition"), db.begin_nested():
         db.execute(text("UPDATE arm2_contract_rc_terms SET tariff=999 WHERE id=:id"), {"id": rate["condition"]["id"]})

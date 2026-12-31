@@ -217,7 +217,11 @@ def _pick(pairs, day, calculation_date):
 def physical_operands(ops, quantities):
     operands = {}
     unknown_totals = set()
+    printed = {}
     for row in quantities:
+        total = getattr(row, "printed_total", None)
+        if total is not None:
+            printed.setdefault(row.op_id, set()).add(exact(total))
         if row.value is None:
             unknown_totals.add((row.op_id, None))
             continue
@@ -227,11 +231,14 @@ def physical_operands(ops, quantities):
             prior = operands.get(key)
             operands[key] = Operand(source.contract_id, source.unit_id, exact(row.value) + (prior.value if prior else 0))
     for key in unknown_totals:
-        operands.pop(key, None)
+        # A printed total can corroborate the sum of the supplied areas.
+        # It never supplies a value for an area missing from the source.
+        if key not in operands or printed.get(key[0]) != {operands[key].value}:
+            operands.pop(key, None)
     return operands
 
 
-def municipal_rates(db, terms, quantities, *, unrounded=frozenset()):
+def municipal_rates(db, terms, quantities, *, unrounded=frozenset(), completed=()):
     ops = {row.id: row for row in db.scalars(select(model.ContractOp).where(
         model.ContractOp.id.in_({term.op_id for term in quantities}),
     ))}
@@ -252,7 +259,11 @@ def municipal_rates(db, terms, quantities, *, unrounded=frozenset()):
             identifier = key(term.rc_id, scope if (term.rc_id, scope) in indexes else None)
         formulas.setdefault(term.terms_id, []).append(Term("OP" if term.op_id else "RC", identifier,
                                                              Fraction(term.numerator, term.denominator), term.area_id))
-    result = evaluate([
+    # Carry only volumes calculated and verified earlier in this same
+    # preview. Do not re-evaluate a previous stage against today's OPs.
+    inputs = [Rate(rc, contract_id, unit_id, Method.DIRECT, Fraction(0), direct=volume)
+              for rc, contract_id, unit_id, volume in completed if not any(t.rc_id == rc for t in terms)]
+    result = evaluate(inputs + [
         Rate(key(row.rc_id, row.area_id), row.contract_id, row.unit_id, Method(row.method), exact(row.tariff),
              tuple(formulas.get(row.id, ())), exact(row.basis if row.basis is not None else row.volume),
              Fraction(row.proportion_numerator, row.proportion_denominator)
@@ -264,7 +275,7 @@ def municipal_rates(db, terms, quantities, *, unrounded=frozenset()):
     return {row.id: result[key(row.rc_id, row.area_id)] for row in terms}
 
 
-def _selected_municipal(db, terms, quantities):
+def _selected_municipal(db, terms, quantities, *, completed=()):
     obligations = {}
     for row in terms:
         obligations.setdefault(row.rc_id, []).append(row)
@@ -272,7 +283,7 @@ def _selected_municipal(db, terms, quantities):
         if len(records) > 1 and any(row.area_id is None for row in records):
             raise ValueError("Для частичной замены требуется сопоставимый расчёт по территориям")
     rounding = {key for key, records in obligations.items() if any(r.rounding_delta is not None for r in records)}
-    calculated = municipal_rates(db, terms, quantities, unrounded=rounding)
+    calculated = municipal_rates(db, terms, quantities, unrounded=rounding, completed=completed)
     effective = {key: value.amount for key, value in calculated.items()}
     for key in rounding:
         records = obligations[key]
@@ -536,6 +547,7 @@ def preview_revision(db, contract, revision, *, now, include_details=False):
     groups = {name: condition_entries(name, rows, pending_at=now) for name, rows in entries.items()}
     active_stages = {}
     active_rates = {}
+    seen_rates = {}
     for day in boundaries:
         picked = {name: _pick(rows, day, revision.effective_from) for name, rows in groups.items()}
         stages = {row.stage_id: row for row in picked["stages"]}
@@ -548,13 +560,22 @@ def preview_revision(db, contract, revision, *, now, include_details=False):
         stage_for = {rate.id: rate.stage_id for rate in rates}
         totals = dict.fromkeys(stages, Fraction(0))
         if contract.kind == "MK":
-            computed, effective = _selected_municipal(db, terms, picked["quantities"])
+            completed = []
+            for rc, versions in seen_rates.items():
+                if len(versions) != 1:
+                    continue
+                previous, end = next(iter(versions.values()))
+                if end is not None and end <= day and previous.area_id is None:
+                    completed.append((rc, contract.id, previous.unit_id, active_rates[previous.id][0]))
+            computed, effective = _selected_municipal(db, terms, picked["quantities"], completed=completed)
             for row in terms:
                 result, amount = computed[row.id], effective[row.id]
                 if result.volume != exact(row.volume) or half_up(amount, 2) != half_up(exact(row.amount), 2):
                     raise ValueError("Объём или стоимость строки расходятся с расчётом")
                 if stage_for[row.rc_id] not in stages:
                     raise ValueError("Расчётная строка действует вне своего этапа")
+                end = stages[stage_for[row.rc_id]].valid_to
+                seen_rates.setdefault(row.rc_id, {})[row.id] = (row, end)
                 totals[stage_for[row.rc_id]] += amount
                 active_rates[row.id] = (result.volume, exact(row.tariff), amount)
         else:

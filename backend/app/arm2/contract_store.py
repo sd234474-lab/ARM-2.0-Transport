@@ -13,6 +13,7 @@ from app.arm2.contract_calc import exact
 from app.arm2.contract_schema import _COLS, MODELS, _field
 from app.arm2.counterparty_models import Counterparty
 from app.arm2.document_file_models import (
+    DocumentFile,
     DocumentFileCorrection,
     DocumentRevision,
     DocumentRevisionContext,
@@ -116,6 +117,21 @@ def _basis(db, values):
         raise ValueError("В основании нет принятого и проверяемого комплекта файлов")
 
 
+def _initial_amendment(db, contract, values):
+    # The first numerical snapshot may rest on a single accepted bundle:
+    # underlying municipal contract first, effective amendment second.
+    if values["basis_kind"] != "AMENDMENT" or values["predecessor_id"] is not None:
+        return
+    if (contract.kind != "MK" or not contract.service_from or values["effective_from"] != contract.service_from
+            or not values["document_date"] or not values["basis_document_revision_id"]):
+        raise ValueError("Для первого расчёта по ДС нужен МК и применимость с начала работ")
+    revision = db.get(DocumentRevision, values["basis_document_revision_id"])
+    if len(revision.file_ids) != 2 or len(set(db.scalars(select(DocumentFile.sha256).where(
+        DocumentFile.id.in_(revision.file_ids), DocumentFile.document_id == revision.document_id,
+    )))) != 2:
+        raise ValueError("Примите одним комплектом исходный контракт и дополнительное соглашение")
+
+
 def _refs(kind, db, current, values):
     lock_contract_writes(db)
     cls = MODELS[kind]
@@ -164,9 +180,10 @@ def _refs(kind, db, current, values):
     if kind == "CONTRACT-REV":
         _basis(db, values)
         if values["basis_kind"] not in {"ORIGINAL", "AMENDMENT"} or (
-            (values["basis_kind"] == "ORIGINAL") != (values["predecessor_id"] is None)
+            values["basis_kind"] == "ORIGINAL" and values["predecessor_id"] is not None
         ):
             raise ValueError("Выберите основание и предыдущую редакцию")
+        _initial_amendment(db, resolved["contract_id"], values)
         previous = resolved.get("predecessor_id")
         if previous is not None and previous.state not in {"APPROVED", "HISTORICAL"}:
             raise ValueError("Соглашение должно ссылаться на утверждённую редакцию")
@@ -401,6 +418,7 @@ def approve_revision(db, user, contract_id, identifier, *, version, contract_ver
     with db.begin_nested():
         _basis(db, {field: getattr(revision, field) for field in
                    ("basis_document_id", "basis_document_revision_id", "contract_id")})
+        _initial_amendment(db, contract, vars(revision))
         report = preview_revision(db, contract, revision, now=now)
         if report["total"] != exact(revision.signed_amount):
             raise ValueError("Итог по этапам расходится с подписанной суммой договора")

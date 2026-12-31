@@ -252,13 +252,17 @@ def evaluate(rates: list[Rate], operands: dict[tuple[str, str | None], Operand])
                 raise CalculationError("Проверьте состав суммы и коэффициенты")
             base = sum(items, Fraction(0))
         elif row.method == Method.PROPORTIONAL_STAGE:
-            if len(items) != 1 or row.proportion is None or not 0 < row.proportion <= 1:
+            if (not items or row.proportion is None or not 0 < row.proportion <= 1
+                    or (len(items) > 1 and any(t.kind != "OP" for t in row.terms))):
                 raise CalculationError("Укажите подтверждённую базу и долю этапа")
-            base = items[0] * row.proportion
+            base = sum(items, Fraction(0)) * row.proportion
         elif row.method == Method.RESIDUAL_RC:
-            if len(items) < 2:
+            # A derived physical base is a sum of weighted OPs. Only RCs
+            # following that base represent quantities used in other rows.
+            split = next((i for i, t in enumerate(row.terms) if t.kind == "RC"), len(items)) or 1
+            if len(items) <= split or any(t.kind != "RC" for t in row.terms[split:]):
                 raise CalculationError("Укажите базу и использованный объём")
-            base = items[0] - sum(items[1:])
+            base = sum(items[:split], Fraction(0)) - sum(items[split:])
         else:
             raise CalculationError("Неизвестный способ расчёта")
         if base < 0 or row.tariff < 0 or row.multiplicity <= 0:

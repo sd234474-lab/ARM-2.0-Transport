@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.arm2 import contract_terms
 from app.arm2.contract_calc import (
     CalculationError,
     Condition,
@@ -50,6 +51,12 @@ def test_missing_area_blocks_aggregate_but_confirmed_zero_is_exact():
     absent = SimpleNamespace(op_id="surface", area_id="south", value=None)
     operands = physical_operands(ops, [available, absent])
     assert operands == {("surface", "north"): Operand("contract", "m2", Fraction(5))}
+    available.printed_total = Fraction(6)
+    assert ("surface", None) not in physical_operands(ops, [available, absent])
+    available.printed_total = Fraction(5)
+    partial = physical_operands(ops, [available, absent])
+    assert partial[("surface", None)].value == Fraction(5)
+    assert ("surface", "south") not in partial
     absent.value = Fraction(0)
     verified = physical_operands(ops, [available, absent])
     assert verified[("surface", None)].value == Fraction(5)
@@ -97,6 +104,53 @@ def test_calculation_graph_orders_dependencies_and_rejects_bad_edges():
                 terms=(Term("RC", "remaining"),), proportion=Fraction(1, 2))
     with pytest.raises(CalculationError, match="цикл"):
         evaluate([remainder, loop, snow], {("surface", None): op})
+
+
+def test_two_stage_weighted_base_uses_previous_calculation(monkeypatch):
+    first, change, end = date(2026, 1, 1), date(2026, 2, 1), date(2026, 3, 1)
+    now = datetime(2026, 3, 1, tzinfo=UTC)
+    mk = SimpleNamespace(id="mk", kind="MK", service_from=first, service_to=date(2026, 2, 28))
+    rev = SimpleNamespace(id="rev", effective_from=first, approved_at=None, basis_document_revision_id="basis")
+
+    def record(key, start, stop, **fields):
+        return SimpleNamespace(id=key, valid_from=start, valid_to=stop, supersedes_id=None, **fields)
+
+    stages = [record(1, first, change, stage_id="jan", approved_amount="3.33"),
+              record(2, change, end, stage_id="feb", approved_amount="6.67")]
+    common = dict(unit_id="m3", contract_id="mk", area_id=None, basis=None, tariff=1, multiplicity=None,
+                  base_scale=2, volume_scale=None, money_scale=None, rounding_delta=None)
+    rates = [record(3, first, change, rc_id="part", method="PROPORTIONAL_STAGE", volume="3.33", amount="3.33",
+                    proportion_numerator=1, proportion_denominator=3, **common),
+             record(4, change, end, rc_id="rest", method="RESIDUAL_RC", volume="6.67", amount="6.67",
+                    proportion_numerator=None, proportion_denominator=None, **common)]
+    quantities = [record(5, first, end, op_id="a", area_id="x", value=8),
+                  record(6, first, end, op_id="b", area_id="x", value=12)]
+    rows = {"stages": stages, "rates": rates, "quantities": quantities}
+    monkeypatch.setattr(contract_terms, "timeline", lambda *_: {
+        name: [(row, rev) for row in group] for name, group in rows.items()
+    })
+
+    def inputs(stage, rc, term_id):
+        yield [SimpleNamespace(id=rc, stage_id=stage)]
+        yield [SimpleNamespace(id=key, contract_id="mk", unit_id="m2") for key in ("a", "b")]
+        terms = [SimpleNamespace(terms_id=term_id, op_id=key, rc_id=None, area_id=None,
+                                 numerator=1, denominator=2) for key in ("a", "b")]
+        if stage == "feb":
+            terms.append(SimpleNamespace(terms_id=term_id, op_id=None, rc_id="part", area_id=None,
+                                         numerator=1, denominator=1))
+        yield terms
+
+    def preview():
+        batches = iter([*inputs("jan", "part", 3), *inputs("feb", "rest", 4)])
+        db = SimpleNamespace(scalars=lambda _: next(batches))
+        return contract_terms.preview_revision(db, mk, rev, now=now, include_details=True)
+
+    result = preview()
+    assert result["total"] == 10
+    assert result["stages"] == {"jan": exact("3.33"), "feb": exact("6.67")}
+    rates[0].proportion_numerator = None
+    with pytest.raises(CalculationError, match="долю этапа"):
+        preview()
 
 
 def test_stage_limit_and_access_do_not_double_count_transfers():
