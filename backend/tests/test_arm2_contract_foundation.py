@@ -226,7 +226,7 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     ok(accept(client, amendment_path, 1, [stage(client, amendment_path, pdf("amend"), "Соглашение.pdf")]))
     amendment_basis = bundle(client, amendment_path)["revisions"][0]
     amendment = ok(client.post(path + "/revisions", json={**revision_body, "contract_version": latest,
-        "basis_kind": "AMENDMENT", "predecessor_id": revision["id"], "effective_from": "2026-02-01",
+        "basis_kind": "AMENDMENT", "document_date": None, "predecessor_id": revision["id"], "effective_from": "2026-02-01",
         "basis_document_id": amendment_document["id"], "basis_document_revision_id": amendment_basis["id"],
         "signed_amount": "13.00"}), 201)["revision"]
     amended_path = path + "/revisions/" + amendment["id"]
@@ -245,6 +245,10 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     ok(client.post(amended_path + "/approve", json={
         "contract_version": latest + 3, "expected_version": 3, "key": str(uuid4()),
     }))
+    reopened = ok(client.get(amended_path))
+    assert reopened["document_date"] is None and reopened["signed_on"] is None
+    assert reopened["state"] == "APPROVED" and reopened["effective_from"] == "2026-02-01"
+    assert reopened["basis_document_revision_id"] == amendment_basis["id"]
     rate_path = amended_path + f"/rates/{rate['condition']['rc_id']}/applicability"
     as_of = {"start": "2026-01-01", "end": "2026-02-01"}
     assert ok(client.get(rate_path, params={**as_of, "calculation_date": "2026-01-10"}))[0]["volume"] == "5"
@@ -252,9 +256,11 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     assert ok(client.get(sub_rev_path + "/preview"))["total"] == "4.50"
 
 
-def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(directory, monkeypatch, tmp_path):
+@pytest.mark.parametrize("create_kind", [False, True])
+def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(directory, monkeypatch, tmp_path, create_kind):
     from app.arm2.counterparty_models import Counterparty
     from app.arm2.counterparty_rules import LEGAL, PERSON
+    from app.arm2.document_kind_models import DocumentKind
     from app.arm2.organization_models import Organization
     from app.models import WorkType
 
@@ -322,6 +328,11 @@ def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(d
         ]}
     path.write_text(json.dumps(manifest), encoding="utf-8")
     target = {"project": "arm2-issue101-test", "image_sha": "1" * 40, "expected_sha": "1" * 40}
+    if create_kind:
+        manifest["reuse"] = []
+        manifest["actions"].insert(6, {"key": "document-type", "action": "contract-basis-kind", "evidence": evidence})
+    count_kinds = select(func.count()).select_from(DocumentKind)
+    before_kinds = db.scalar(count_kinds)
     metka = manifest["actions"][3]
     classifier_evidence = metka.pop("classifier_evidence")
     path.write_text(json.dumps(manifest), encoding="utf-8")
@@ -349,12 +360,18 @@ def test_private_import_rolls_back_late_failure_and_replays_identical_manifest(d
     assert db.scalar(select(func.count()).select_from(Counterparty)) == 1
     assert db.scalar(select(func.count()).select_from(Organization)) == 0
     assert db.get(WorkType, 31) is None
+    assert db.scalar(count_kinds) == before_kinds
     manifest["actions"].pop()
     path.write_text(json.dumps(manifest), encoding="utf-8")
     result = contract_import.apply_manifest(db, path, principal_id, **target)
     repeat = contract_import.apply_manifest(db, path, principal_id, **target)
     assert not result["replayed"] and repeat["replayed"]
     assert result["map"] == repeat["map"]
+    assert db.scalar(count_kinds) == before_kinds + int(create_kind)
+    if create_kind:
+        created = db.get(DocumentKind, result["map"]["document-type"]["id"])
+        assert created.applicable_object_types == ["CONTRACT"]
+        assert created.name == "Основание договора"
     assert result["map"]["customer"] == {"id": customer["id"], "reused": True}
     assert db.get(Counterparty, customer["id"]).name == customer["name"]
     assert db.get(Counterparty, result["map"]["subcontractor"]["id"]).inn == "012345678901"
