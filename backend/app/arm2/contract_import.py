@@ -37,6 +37,7 @@ from app.arm2.deletion_relations import deletion_policies, lock_writes, register
 from app.arm2.document_file_models import DocumentFile
 from app.arm2.document_file_store import publish_prepared_revision_in_transaction
 from app.arm2.document_kind_models import DocumentKind
+from app.arm2.document_kind_store import create_document_kind
 from app.arm2.document_store import parent_access
 from app.arm2.ids import is_canonical_id, next_id
 from app.arm2.object_save import ObjectAuthorizationError, SaveContext
@@ -220,6 +221,18 @@ def _execute(db, manifest, user, index, root, ledger):
         parent_id = index[action.parent]["id"] if action.parent else None
         if kind in PARTY_ACTIONS:
             result = _party(db, user, action, values, ledger.namespace)
+        elif kind == "contract-basis-kind":
+            if not has_permission(user, Permission.ARM2_DOC_KIND_EDIT):
+                raise ObjectAuthorizationError("Нет права создания вида документа договора")
+            name = "Основание договора"
+            if db.scalar(select(DocumentKind.id).where(
+                func.lower(func.btrim(DocumentKind.name)) == func.lower(name)
+            ).limit(1)):
+                raise ManifestError("Вид основания договора уже есть. Проверьте его и укажите в reuse")
+            row = create_document_kind(db, name, applicable_object_types=["CONTRACT"],
+                max_current_documents=None, principal=user,
+                context=SaveContext("HUMAN", str(user.id), "arm2-contract-import", ledger.namespace))
+            result = {"id": row.id, "reused": False}
         elif kind == "metka-work-type":
             result = _metka_work(db, user, action)
         elif kind == "work":
