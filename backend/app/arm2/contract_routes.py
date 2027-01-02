@@ -475,14 +475,60 @@ class PriceCommand(BaseModel):
     target: str | None = None
 
 
-@router.get("/{identifier}/revisions/{revision_id}/price")
-def price(identifier: str, revision_id: str, db: Db, user: Viewer):
+@router.get("/{identifier}/revisions/{revision_id}/ledger-cells")
+def ledger_cells(identifier: str, revision_id: str, day: date, area: str, db: Db, user: Viewer):
+    from app.arm2 import contract_ledger
+
     return translated(
+        db,
+        lambda: contract_ledger.area_cells(
+            db, user, store.get(db, "CONTRACT", identifier),
+            _revision(db, identifier, revision_id), day, area,
+        ),
+    )
+
+
+@router.get("/{identifier}/revisions/{revision_id}/ledger")
+def ledger(
+    identifier: str, revision_id: str, day: date, db: Db, user: Viewer,
+    term: int | None = None, selected: Annotated[list[str] | None, Query()] = None,
+):
+    from app.arm2 import contract_ledger
+
+    return translated(
+        db,
+        lambda: contract_ledger.ledger(
+            db, user, store.get(db, "CONTRACT", identifier),
+            _revision(db, identifier, revision_id), day, term, selected,
+        ),
+    )
+
+
+@router.get("/{identifier}/revisions/{revision_id}/price")
+def price(identifier: str, revision_id: str, db: Db, user: Viewer, history: bool = True):
+    result = translated(
         db,
         lambda: contract_price.report(
             db, user, store.get(db, "CONTRACT", identifier), _revision(db, identifier, revision_id)
         ),
     )
+    if not history:
+        for stage in result["stages"]:
+            for line in stage["lines"]:
+                if line["balance"]:
+                    line["balance"].pop("history", None)
+    return result
+
+
+@router.get("/{identifier}/revisions/{revision_id}/balance-history/{term}")
+def balance_history(identifier: str, revision_id: str, term: int, db: Db, user: Viewer):
+    def operation():
+        contract_price.require_read(user)
+        revision = _revision(db, identifier, revision_id)
+        return [{k: row[k] for k in ("author", "time", "reason", "delta", "confirm")}
+                for row in revision.authored_conditions if row.get("group") == "balance" and row.get("term") == term]
+
+    return translated(db, operation)
 
 
 @router.get("/{identifier}/revisions/{revision_id}/price/{term_id}")

@@ -89,7 +89,7 @@ def test_contract_card_document_parent_and_access(directory):
     assert client.get(path + "/documents/" + doc["id"]).status_code == 403
 
 
-@pytest.mark.parametrize("from_amendment", [False, True, "draft"])
+@pytest.mark.parametrize("from_amendment", [False, True, "draft", "balance"])
 def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, tmp_path, from_amendment):
     client, db = directory
     fake = FakeDisk(tmp_path / "disk")
@@ -162,6 +162,38 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
         "group": "quantities", "values": {**dates, "op_id": op["id"], "area_id": area["condition"]["area_id"],
                                          "value": "5.5", "status": "VALUE", "supersedes_id": None,
                                          "printed_total": None}}), 201)["condition"]
+    if from_amendment == "balance":
+        second = ok(client.post(points + "/TERR", json={
+            "name": "Вторая территория", "valid_from": "2026-01-01"}), 201)
+        other = ok(client.post(rev_path + "/conditions", json={"contract_version": 7, "expected_version": 5,
+            "group": "areas", "identity": {"territory_id": second["id"], "source_name": "Второй",
+                                          "source_locator": "Тест 2"}, "values": dates}), 201)["condition"]
+        ok(client.post(rev_path + "/conditions", json={"contract_version": 8, "expected_version": 6,
+            "group": "quantities", "values": {**dates, "op_id": op["id"], "area_id": other["area_id"],
+                                              "supersedes_id": None, "printed_total": None, "value": "2.755", "status": "VALUE"}}), 201)
+        rate2 = ok(client.post(rev_path + "/conditions", json={"contract_version": 9, "expected_version": 7,
+            "group": "rates", "identity": {"stage_id": first["condition"]["stage_id"], "source_mk_rc_id": None, "position": "2"},
+            "values": {**dates, "name": "Площадь", "work_id": work["id"], "unit_id": work["unit_id"],
+                       "volume": "5.5", "tariff": "1", "amount": "5.50", "method": "SINGLE_OP", "scope_level": "AREA"},
+            "operands": [{"op_id": op["id"], "rc_id": None, "area_id": None, "numerator": 1, "denominator": 1}],
+        }), 201)["condition"]
+        price = rev_path + "/price"
+        result = ok(client.post(price, json={"contract_version": 10, "expected_version": 8, "save": True,
+            "op": amount["id"], "fields": {"value": "2.745"}, "reason": "Проверка округления"}))
+        for index, confirm in enumerate((True, False)):
+            check = ok(client.get(price))["stages"][0]["lines"][1]["balance"]
+            assert check["possible"] and check["delta"] == "-0.01"
+            result = ok(client.post(price, json={"contract_version": result["contract_version"],
+                "expected_version": result["revision_version"], "term": rate2["id"], "save": True,
+                "confirm": confirm, "token": check["token"], "target": check["target"], "reason": "Проверка"}))
+            view = ok(client.get(rev_path + "/ledger?day=2026-01-15&term=" + str(rate2["id"])))[0]
+            assert view["balance"]["residual"] == ("0" if confirm else "-0.01")
+            assert view["total"]["final"] == ("5.5" if confirm else "5.51")
+            assert "history" not in ok(client.get(price + "?history=false"))["stages"][0]["lines"][1]["balance"]
+            history = ok(client.get(rev_path + "/balance-history/" + str(rate2["id"])))
+            assert len(history) == index + 1 and history[-1]["confirm"] is confirm
+            assert len(ok(client.get(price))["stages"][0]["lines"][1]["balance"]["history"]) == index + 1
+        return
     cell_rate = ok(client.post(rev_path + "/conditions", json={"contract_version": 7, "expected_version": 5,
         "group": "rates", "identity": {"stage_id": first["condition"]["stage_id"], "position": "2",
                                        "source_mk_rc_id": None},
@@ -251,6 +283,17 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     assert distribution["items"] == [{"name": name, "volume": "11/4", "share": "1/2"}
                                      for name in ("Клетка А", "Клетка Б")]
     parts = price + "/" + str(cell_rate["id"]) + when + "&area=" + area["condition"]["area_id"]
+    cell_url = rev_path + "/ledger-cells" + when + "&area="
+    assert ok(client.get(cell_url + area["condition"]["area_id"])) == ["Клетка А", "Клетка Б"]
+    assert client.get(cell_url + "other").status_code == 404
+    ledger = rev_path + "/ledger" + when + "&term=" + str(cell_rate["id"])
+    view = ok(client.get(ledger + "&selected=other"))[0]
+    assert view["total"]["cost"] == "5.5" and view["subset"]["cost"] is None
+    assert view["columns"][0]["base"] == "5.5"
+    assert ok(client.get(ledger))[0]["subset"] == view["total"]
+    with monkeypatch.context() as patch:
+        patch.setattr("app.arm2.contract_price.has_permission", lambda *_: False)
+        assert client.get(ledger).status_code == 403
     chosen = "&chosen=" + cell_a["id"]
     estimate = ok(client.get(parts + chosen + chosen))
     assert estimate["complete"] and estimate["estimate"]["cost"] == "2.75"
@@ -301,6 +344,11 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     ok(client.post(sub_rev_path + "/approve", json={"contract_version": 5, "expected_version": 4, "key": str(uuid4())}))
     assert ok(client.get(path + "/links"))["items"][0]["number"] == "СИНТ-1-1"
     assert ok(client.get(sub_path + "/links"))["items"][0]["number"] == "СИНТ-1"
+    sub_view = ok(client.get(sub_rev_path + "/ledger" + when))[0]
+    assert sub_view["application"]["amount"] == "4.5"
+    assert sub_view["source"]["term"] == rate["condition"]["id"] and not sub_view["columns"]
+    source_view = ok(client.get(rev_path + "/ledger" + when + "&term=" + str(rate["condition"]["id"])))[0]
+    assert source_view["outgoing"][0]["term"] == sub_rate["id"]
     latest = confirmed["contract_version"]
     amendment_document = ok(client.post(path + "/documents", json={"name": "Изменение объёма", "kind_ref": kind["id"]}), 201)
     amendment_path = path + "/documents/" + amendment_document["id"]

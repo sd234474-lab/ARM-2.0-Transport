@@ -222,3 +222,46 @@ it('раскрывает стоимость и отправляет правку
   await click('Отмена');
   expect(host.textContent).not.toContain('Стало');
 });
+
+it('keeps the territory, period and document total while inspecting a linked price',async()=>{
+  const Tree=(await import('./PriceTree')).default;
+  const amount={calc:'12',signed:'12',delta:'0',before:null,change:null};
+  const day='2026-01-03';
+  const line={id:1,position:'1',work_id:'w',work:'Работа',name:'Позиция',source:'Лист',unit:'м²',volume:amount,basis:amount,
+    tariff:'1',raw_cost:'12',amount,formula:[],editable:false,match:true,periods:[{id:1,start:'2026-01-01',end:'2026-02-01'}],scales:[2,2,2]};
+  const data={amount,match:true,stages:[{name:'Этап',number:'1',amount,match:true,lines:[line]}]};
+  const target={contract:'other',revision:'second',term:1,number:'Пример',volume:'7',cost:'7'};
+  const columns=['Запад','Восток'].map((name,i)=>{
+    const value=i?'5':'7';
+    return {id:String(i),name,methods:[],links:[target],base:value,volume:value,cost:value,
+      parts:[{op:'a',id:'1',name:'Площадь',unit:'м²',factor:'1',value,contribution:value},
+        {op:'b',id:'2',name:'Пусто',unit:'м²',factor:'1',value:i?'0':null,contribution:i?'0':null}]};
+  });
+  const total={physical:{},cost:'12'};
+  const ledger={id:1,source:target,columns,total,subset:{physical:{},cost:'7'},day,unit:'м²',outgoing:[]};
+  const base=revisionPath+'/price';
+  vi.mocked(api).mockImplementation(async route=>{
+    if(route.includes('/price?history=false'))return data;
+    if(route.includes('/ledger?'))return [ledger];
+    if(route.includes('/price/1?'))return {areas:columns,complete:true,cells:[]};
+    throw Error('Unexpected request');
+  });
+  await act(async()=>root.render(<Tree path={base} focus={1} day={day}/>));
+  const table=()=>host.querySelector('.rc-scroll')!;
+  expect(table().textContent).toContain('Восток');
+  const empty=table().querySelectorAll('tbody tr')[2];
+  expect([...empty.querySelectorAll('button')].map(x=>x.textContent)).toEqual(['—','0']);
+  await click('Запад');
+  const select=host.querySelector<HTMLSelectElement>('[aria-label="Участок"]')!;
+  await act(async()=>{select.value='0';select.dispatchEvent(new Event('change',{bubbles:true}))});
+  expect(table().textContent).not.toContain('Восток');
+  const costs=[...table().querySelectorAll('tbody tr')].find(x=>x.textContent?.includes('Точная стоимость'))!;
+  expect([...costs.querySelectorAll('summary')].map(x=>x.textContent)).toEqual(['7','12']);
+  await click('Назначение · Пример');
+  expect(host.querySelector('dialog')?.textContent).toContain('Запад');
+  expect(vi.mocked(api).mock.calls.some(([r])=>r.includes('/other/revisions/second/price/1?day='+day)&&r.includes('area=0'))).toBe(true);
+  await act(async()=>{host.querySelector('dialog')!.dispatchEvent(new Event('close'))});
+  expect(select.value).toBe('0');
+  expect(host.querySelector('dialog')).toBeNull();
+  expect(host.querySelector('.rc-drill')?.textContent).toContain('Запад');
+});

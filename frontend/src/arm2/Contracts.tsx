@@ -113,6 +113,7 @@ function Card({can}: {can: Can}) {
 }
 
 function ContractEditor({initial, can, reload}: {initial: Contract; can: Can; reload: () => void}) {
+  const [view,setView]=useState({day:"",stage:"",revision:""});
   const resource = base + (initial.id ? '/' + initial.id : '');
   const navigate = useNavigate();
   const alive = useAlive();
@@ -161,9 +162,9 @@ function ContractEditor({initial, can, reload}: {initial: Contract; can: Can; re
       {doc && <button type="button" aria-pressed={documentTab} onClick={() => chooseTab('documents')}>Документы</button>}
     </div>}
     {documentTab ? <Documents parentType="CONTRACT" parentId={original.id} can={can}/> : revisionTab ?
-      <ContractRevisions base={resource} version={initial.version} documents={doc}
+      <ContractRevisions currentRevision={view.revision} onSelect={revision=>setView({revision,stage:'',day:''})} base={resource} version={initial.version} documents={doc}
         editable={editAllowed(can) && initial.archive_state === 'ACTIVE'} approve={can('arm2_contract_approve')}
-        changed={reload}/> : section && initial.id ? <ContractBreakdown key={section} base={resource} section={section}
+        changed={reload}/> : section && initial.id ? <ContractBreakdown view={view} update={patch=>setView(old=>({...old,...patch}))} key={section} base={resource} section={section}
           contractVersion={initial.version} can={can} changed={reload}
           subcontract={initial.kind === 'SUB'}
           editable={editAllowed(can) && initial.archive_state === 'ACTIVE'

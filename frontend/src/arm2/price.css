@@ -16,3 +16,21 @@
 .rc-tree .rc-cell details {flex:1}
 .rc-tree .arm2-actions {margin-block:.75rem;flex-wrap:wrap}
 .rc-tree .arm2-actions>* {max-width: min(100%,24rem)}
+
+.rc-ledger {min-width:0; margin:.8rem 0}
+.rc-scroll {overflow:auto;max-height:58vh;isolation:isolate;border:1px solid #d5e4d9;border-radius:8px}
+.rc-scroll table {border-collapse:separate;border-spacing:0;margin:0;font-size:.88rem}
+.rc-scroll :is(td,th) {text-align:right;background:#fff;border:solid #dfe9e1;border-width:0 1px 1px 0;padding:.3rem;white-space:nowrap;font-variant-numeric:tabular-nums}
+.rc-scroll tr>:first-child {position:sticky;left:0;text-align:left;background:#f6faf7;white-space:normal;min-width:11rem;max-width:16rem;z-index:1}
+.rc-scroll tr>:last-child {position:sticky;right:0;background:#e8f4eb;z-index:1}
+.rc-scroll thead tr>th {position:sticky;top:0;background:#e5f1eb;z-index:2}
+.rc-scroll thead th:is(:first-child,:last-child){z-index:3}
+.rc-scroll button {min-width:6rem;width:100%;padding:.4rem;border:0;background:transparent;color:inherit;text-align:right;white-space:nowrap}
+.rc-scroll button:is(:hover,[aria-pressed=true]) {background:#155948;color:white}
+.rc-tree .rc-scroll details {margin:0;max-width:12rem}
+.rc-tree .rc-scroll details summary {background:transparent;padding:.35rem}
+.rc-scroll td details[open] {white-space:normal}
+.rc-drill,.rc-branch {padding:.7rem;border-left:3px solid #2e7158;margin:.5rem 0;background:#f4faf6;overflow:auto}
+.rc-dialog {width:min(94vw,96rem);max-height:90vh;border:none;border-radius:10px;padding:1rem}
+.rc-dialog::backdrop {background:#18352d70}
+@media(max-width:680px){.rc-scroll tr>:last-child{right:auto}.rc-scroll tr>:first-child{min-width:7rem}}

@@ -57,12 +57,12 @@ function Failure({error, retry}: {error: unknown; retry: () => void}) {
   return <ErrorMessage error={error} retry={retry}/>;
 }
 
-export default function QuantityMatrix({path, initial, label, focus}: {focus?:string; path: string; initial: string; label: string}) {
+export default function QuantityMatrix({path, initial, label, focus,onDay}: {onDay?:(day:string)=>void;focus?:string; path: string; initial: string; label: string}) {
   const [day, setDay] = useState(initial);
   const matrix = useLoad(signal => detail<Matrix>(path + (day ? '?day=' + day : ''), signal), [path, day]);
   return <div className="op-matrix">
     <div className="arm2-actions">
-      <label>На дату <input type="date" value={day || matrix.data?.day || ''} onChange={e => setDay(e.target.value)}/></label>
+      <label>На дату <input type="date" value={day || matrix.data?.day || ''} onChange={e => {setDay(e.target.value);onDay?.(e.target.value)}}/></label>
       {matrix.data && <strong>Договор № {matrix.data.contract}</strong>}
     </div>
     <Failure error={matrix.error} retry={matrix.reload}/>
@@ -173,7 +173,7 @@ function Panel({row, column, button, data, path, label, visible, close}: Selecti
     </> : value == null ? <p>Нет значения. Объём на эту дату не указан. Это не ноль.</p> :
       <><div className="arm2-actions">{['cells', 'rates'].map((key, i) => <button key={key} type="button"
         aria-pressed={tab === key} onClick={() => setTab(key)}>{['По клеткам', 'В расчёте цены'][i]}</button>)}</div>
-        {tab === 'cells' ? <Cells query={query} unit={unit}/> : <Rates query={query} value={value} unit={unit}/>}
+        {tab === 'cells' ? <Cells query={query} unit={unit}/> : <Rates day={data.day} area={column} query={query} value={value} unit={unit}/>}
       </>}
   </aside>;
 }
@@ -217,7 +217,7 @@ function Cells({query, unit}: {query: string; unit: string}) {
   </>;
 }
 
-function Rates({query, value, unit}: {query: string; value: string; unit: string}) {
+function Rates({query, value, unit,day,area}: {day:string;area:string;query: string; value: string; unit: string}) {
   const [picked,pick]=useState<number>();
   const {loading, error, reload, data} = useLoad(signal => detail<Rate[]>(query, signal), [query]);
   return <>
@@ -233,7 +233,7 @@ function Rates({query, value, unit}: {query: string; value: string; unit: string
         <p>Вклад в базу расчёта. Объём позиции этапа · {numberText(rate.volume)} {rate.unit}</p>
         <details><summary>Открыть позицию РЦ № {rate.position}</summary>
            {rate.term&&<><button type="button" onClick={()=>pick(picked===rate.term?undefined:rate.term)}>{picked===rate.term?'К показателю':'Полный расчёт позиции'}</button>
-          {picked===rate.term&&<PriceTree focus={picked} path={query.split('/matrix/')[0]+'/price'}/>}</>}
+          {picked===rate.term&&<PriceTree day={day>=rate.from&&(!rate.to||day<rate.to)?day:rate.from} area={area} focus={picked} path={query.split('/matrix/')[0]+'/price'}/>}</>}
           <p>{rate.name} · {period(rate.from, rate.to)}</p>
           <p>{rate.proportion && '('}{rate.formula.map((term, i) => (i ? term.subtract ? ' − ' : ' + ' : '') +
             term.name + ' × ' + numberText(term.factor)).join('')}

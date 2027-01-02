@@ -199,6 +199,7 @@ def _position(db, row, rc, result, sub, error, operands, previous):
         position=rc.position,
         name=row.name,
         scope=row.scope_level,
+        work_id=src.work_id,
         work=db.get(Work, src.work_id).name,
         unit=db.get(Unit, src.unit_id).symbol,
         method=row.method,
@@ -239,6 +240,7 @@ def _records(db, contract, revision, previous):
             stages.setdefault(
                 key,
                 dict(
+                    origin=stage.revision_id,
                     name=root.name,
                     number=root.number,
                     start=stage.valid_from,
@@ -334,6 +336,12 @@ def report(db, user, contract, revision):
     valid = bool(stages)
     for key, stage in stages.items():
         rows = stage["lines"]
+        basis = db.get(m.ContractRevision, stage.pop("origin"))
+        stage["document"] = (
+            basis.basis_document_id if has_permission(user, Permission.ARM2_DOCUMENT_VIEW) else None
+        )
+        stage["effective"] = basis.effective_from
+        stage["document_date"] = basis.document_date
         rows.sort(key=lambda item: _order(item["position"]))
         value = None
         if rows and all(not r["error"] and r["amount"]["calc"] is not None for r in rows):
@@ -376,11 +384,26 @@ def estimate(base, selected, multiple, tariff):
     )
 
 
-def detail(db, user, contract, revision, term_id, day, area=None, chosen=(), stage=False, components=()):
+def detail(
+    db,
+    user,
+    contract,
+    revision,
+    term_id,
+    day,
+    area=None,
+    chosen=(),
+    stage=False,
+    components=(),
+    *,
+    picked=None,
+):
     require_read(user)
     if not has_permission(user, Permission.ARM2_TERR_VIEW):
         raise ObjectAuthorizationError("Нет доступа к территориям")
-    picked = next((p for start, stop, p in slices(db, contract, revision) if start <= day < stop), None)
+    picked = picked or next(
+        (p for start, stop, p in slices(db, contract, revision) if start <= day < stop), None
+    )
     row = picked and next((r for r in picked["rates"] if r.id == term_id), None)
     if not row:
         raise ObjectNotFoundError("Нет такой позиции на выбранную дату")
@@ -462,6 +485,9 @@ def detail(db, user, contract, revision, term_id, day, area=None, chosen=(), sta
                     id=key,
                     name=names[key],
                     base=display(amount),
+                    once=display(amount * tariff),
+                    stage_volume=display(amount * mult),
+                    cost=display(amount * mult * tariff),
                     percent=display(amount * 100 / base) if base and ok else None,
                     items=[
                         dict(

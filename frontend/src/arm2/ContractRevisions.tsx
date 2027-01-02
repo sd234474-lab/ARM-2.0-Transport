@@ -22,13 +22,14 @@ const dateText = (date: string | null) => date ? date.split('-').reverse().join(
 const identity = (row: Revision) => (row.basis_kind === 'ORIGINAL' ? 'Основной договор' : 'Дополнительное соглашение')
   + (row.document_date ? ' от ' + dateText(row.document_date) : ' · дата не указана');
 
-export default function ContractRevisions({base, version, editable, approve, documents, changed}: {
+export default function ContractRevisions({currentRevision,onSelect,base, version, editable, approve, documents, changed}: {
+  currentRevision?:string; onSelect?:(id:string)=>void;
   base: string; version: number; editable: boolean; approve: boolean; documents: boolean; changed: () => void;
 }) {
   const [offset, setOffset] = useState(0);
   const cache = useDraftCache<{selected?: string; editing: Revision | 'new'; draft: Draft; version: number}>();
   const [parked] = useState(() => cache.get(base + '/revisions'));
-  const [selected, setSelected] = useState<string | undefined>(parked?.selected);
+  const [selected, setSelected] = useState<string | undefined>(parked?.selected||currentRevision);
   const [editing, setEditing] = useState<Revision | 'new' | undefined>(parked?.editing);
   const [draft, setDraft] = useState<Draft>(parked?.draft ?? blank);
   const [editVersion, setEditVersion] = useState(parked?.version ?? version);
@@ -51,6 +52,7 @@ export default function ContractRevisions({base, version, editable, approve, doc
   const resource = base + '/revisions' + (selected ? '/' + selected : '');
   const pick = (row?: Revision) => {
     setSelected(row?.id);
+    if(row)onSelect?.(row.id);
     setReport(undefined);
     setError(undefined);
     setKey(undefined);
@@ -108,6 +110,7 @@ export default function ContractRevisions({base, version, editable, approve, doc
         clear();
         setEditing(undefined);
         setSelected(saved.revision.id);
+        onSelect?.(saved.revision.id);
         changed();
       });
     }}>
