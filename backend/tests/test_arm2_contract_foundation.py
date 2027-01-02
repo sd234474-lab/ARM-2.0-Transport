@@ -456,3 +456,15 @@ def test_common_delete_protects_withdrawn_links_but_allows_never_linked_work(dir
     ok(execute(client, single["id"]))
     assert client.get(f"{WORKS}/{free['id']}").status_code == 404
     assert ok(client.get(f"{WORKS}/{parent['id']}"))["name"] == parent["name"]
+
+
+def test_matrix_uses_appendix_columns_for_distinct_sites_of_one_territory():
+    from types import SimpleNamespace
+
+    from app.arm2.contract_matrix import _appendix_order
+
+    first, second = [SimpleNamespace(id=i, territory_id="shared", source_locator=f"register!{i}") for i in (1, 2)]
+    entries = [SimpleNamespace(area_id=1, source_locator="sheet!AA2"),
+               SimpleNamespace(area_id=2, source_locator="sheet!Z2")]
+    assert _appendix_order([first, second], entries) == [second, first]
+    assert _appendix_order([second, first], entries[:1]) == [first, second]

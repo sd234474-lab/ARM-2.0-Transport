@@ -33,6 +33,21 @@ def _for_day(db, contract, revision, day):
     return areas, [q for q in values if q.area_id in areas]
 
 
+def _appendix_order(areas, values):
+    # The territory register can have a different order than the OP appendix.
+    # Trust column references only for a complete, unambiguous mapping.
+    columns = defaultdict(set)
+    for value in values:
+        match = re.search(r"!\$?([A-Z]+)\$?[0-9]+$", value.source_locator)
+        if match:
+            columns[value.area_id].add(match[1])
+    if all(len(columns[a.id]) == 1 for a in areas):
+        names = {a.id: next(iter(columns[a.id])) for a in areas}
+        if len(set(names.values())) == len(areas):
+            return sorted(areas, key=lambda a: (len(names[a.id]), names[a.id]))
+    return sorted(areas, key=lambda a: _order(a.source_locator))
+
+
 def matrix(db, user, contract, revision, day):
     day = day or revision.effective_from or contract.service_from
     if not day:
@@ -72,7 +87,7 @@ def matrix(db, user, contract, revision, day):
 
     return {
         "day": day, "contract": contract.number or contract.name,
-        "areas": [{"id": a.id, "name": a.source_name} for a in sorted(areas, key=lambda a: _order(a.source_locator))],
+        "areas": [{"id": a.id, "name": a.source_name} for a in _appendix_order(areas, values)],
         "rows": [{"name": op.name, "position": op.appendix_no, "unit": units.get(op.unit_id),
                   "comparison": comparison(op.id), "values": groups[op.id]} for op in sorted(ops, key=lambda op: _order(op.appendix_no))],
     }
