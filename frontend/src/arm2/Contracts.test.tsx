@@ -196,3 +196,29 @@ it('offers retry on failure and distinguishes forbidden cell data', async () => 
   expect(panel().textContent).toContain('Нет доступа');
   expect(panel().textContent).not.toContain('не задано');
 });
+
+it('раскрывает стоимость и отправляет правку в предварительный расчёт',async()=>{
+  const Tree=(await import('./PriceTree')).default;
+  const amount={calc:'12.5',signed:'12.5',delta:'0',before:null,change:null};
+  const line={id:1,position:'1',work:'Работа',name:'Позиция',source:'Лист',unit:'м²',volume:amount,basis:amount,
+    tariff:'1',raw_cost:'12.5',amount,formula:[],editable:true,match:true,periods:[{id:1,start:'2026-01-01',end:'2026-02-01'}],scales:[2,2,2]};
+  const data={amount,match:true,stages:[{name:'Этап',number:'1',amount,match:true,lines:[line]}]};
+  vi.mocked(api).mockImplementation(async(_path,method)=>method==='POST'?{before:data,after:data}:data);
+  await act(async()=>root.render(<Tree path={revisionPath+'/price'} edit={{version:5,contract:7,approve:true,changed:vi.fn()}}/>));
+  expect(host.textContent).toContain('По расчёту');
+  for(const text of ['Этап','Работа','Позиция','Изменить условия черновика']){
+    const s=[...host.querySelectorAll('summary')].find(x=>x.textContent?.includes(text))!;
+    await act(async()=>s.click());
+    expect(s.parentElement?.hasAttribute('open')).toBe(true);
+  }
+  const input=host.querySelectorAll('fieldset input')[0];
+  await act(async()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,'14');
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,480))});
+  expect(vi.mocked(api).mock.calls.at(-1)?.[2]).toMatchObject({fields:{basis:'14'},save:false});
+  expect(host.textContent).toContain('Стало');
+  await click('Отмена');
+  expect(host.textContent).not.toContain('Стало');
+});

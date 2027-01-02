@@ -127,7 +127,11 @@ def append_condition(db, user, contract, revision, group, supplied, operands):
             values["area_id"] is None or values["area_order"] is None or not values["rounding_reason"]
         ):
             raise ValueError("Для разницы округления укажите территорию, её порядок и подтверждение")
-        if any(values[key] < 0 for key in ("volume", "tariff", "amount")):
+        if contract.kind == "MK" and values["method"] == "DIRECT" and all(
+            values[k] is None for k in ("basis", "volume")
+        ):
+            raise ValueError("Для прямой позиции нужен первичный объём")
+        if any(values[key] is not None and values[key] < 0 for key in ("volume", "tariff", "amount", "basis")):
             raise ValueError("Объём, тариф и стоимость должны быть неотрицательными")
         if any(values[key] is not None and values[key] > 18 for key in ("base_scale", "volume_scale", "money_scale")):
             raise ValueError("Проверьте точность округления")
@@ -250,7 +254,7 @@ def physical_operands(ops, quantities):
     return operands
 
 
-def municipal_rates(db, terms, quantities, *, unrounded=frozenset(), completed=()):
+def municipal_rates(db, terms, quantities, *, unrounded=frozenset(), completed=(), errors=None):
     ops = {row.id: row for row in db.scalars(select(model.ContractOp).where(
         model.ContractOp.id.in_({term.op_id for term in quantities}),
     ))}
@@ -277,14 +281,15 @@ def municipal_rates(db, terms, quantities, *, unrounded=frozenset(), completed=(
               for rc, contract_id, unit_id, volume in completed if not any(t.rc_id == rc for t in terms)]
     result = evaluate(inputs + [
         Rate(key(row.rc_id, row.area_id), row.contract_id, row.unit_id, Method(row.method), exact(row.tariff),
-             tuple(formulas.get(row.id, ())), exact(row.basis if row.basis is not None else row.volume),
+             tuple(formulas.get(row.id, ())),
+             exact(row.basis if row.basis is not None else row.volume) if row.method == "DIRECT" else None,
              Fraction(row.proportion_numerator, row.proportion_denominator)
              if row.proportion_numerator and row.proportion_denominator else None,
              exact(row.multiplicity) if row.multiplicity is not None else Fraction(1),
              row.base_scale, row.volume_scale, None if row.rc_id in unrounded else row.money_scale, row.area_id)
         for row in terms
-    ], operands)
-    return {row.id: result[key(row.rc_id, row.area_id)] for row in terms}
+    ], operands, errors=errors)
+    return {row.id: result[key(row.rc_id, row.area_id)] for row in terms if key(row.rc_id, row.area_id) in result}
 
 
 def _selected_municipal(db, terms, quantities, *, completed=()):
@@ -407,6 +412,8 @@ def geographic_breakdown(db, contract, revision, rate_id, *, day, calculation_da
             raise ValueError("Прямой объём строки не содержит распределения по клеткам")
         items = {}
         for quantity in physical_sources:
+            if quantity.value is None:
+                continue
             cells = contract_cells.version_at(db, quantity.op_id, region.territory_id, day, calculation_date,
                                               known_at=known_at, area_id=area)
             if cells.basis_ids != [quantity.id]:
@@ -418,11 +425,15 @@ def geographic_breakdown(db, contract, revision, rate_id, *, day, calculation_da
                 items.setdefault(cell, []).append(SimpleNamespace(op_id=quantity.op_id, area_id=area, value=volume))
         if not items:
             raise ValueError("Нет подтверждённых распределений физических показателей")
-        if any(len(quantities) != len(physical_sources) for quantities in items.values()):
+        if any(len(quantities) != sum(q.value is not None for q in physical_sources) for quantities in items.values()):
             raise ValueError("Распределения показателей покрывают разные клетки")
         for cell, volumes in sorted(items.items()):
-            result = municipal_rates(db, graph, volumes)[target.id]
-            selected.append({"area": area, "cell": cell, "volume": result.volume, "cost": result.amount})
+            from app.arm2.contract_price import cell_base
+
+            terms = db.scalars(select(model.RateOperand).where(model.RateOperand.terms_id == target.id)).all()
+            base = cell_base(terms, {q.op_id: q.value for q in volumes}, area)
+            volume = base * (exact(target.multiplicity) if target.multiplicity is not None else 1)
+            selected.append({"area": area, "cell": cell, "volume": volume, "cost": volume * exact(target.tariff)})
     if not selected:
         raise ValueError("Нет применимого расчёта по указанной территории")
     return selected
@@ -640,6 +651,8 @@ def preview_revision(db, contract, revision, *, now, include_details=False):
         terms = picked["rates"]
         if not terms:
             raise ValueError("Для части периода работ нет расчётных строк")
+        if any(row.volume is None or row.amount is None for row in terms):
+            raise ValueError("Заполните объём и стоимость по документу во всех позициях")
         rates = db.scalars(select(model.ContractRc).where(model.ContractRc.id.in_([row.rc_id for row in terms])))
         stage_for = {rate.id: rate.stage_id for rate in rates}
         for key, stage in stages.items():
@@ -656,9 +669,17 @@ def preview_revision(db, contract, revision, *, now, include_details=False):
                 if end is not None and end <= day and previous.area_id is None:
                     completed.append((rc, contract.id, previous.unit_id, active_rates[previous.id][0]))
             computed, effective = _selected_municipal(db, terms, picked["quantities"], completed=completed)
+            if any(row.rounding_delta is not None for row in terms) and revision.state=="DRAFT":
+                from app.arm2.contract_price import reconcile
+
+                checks=reconcile(db,revision,terms,computed,picked["quantities"])
+                for r in terms:
+                    if r.rounding_delta is not None and r.revision_id==revision.id and not checks.get(r.id,{}).get("confirmed"):
+                        raise ValueError("Повторно подтвердите балансировку после изменения исходных данных")
             for row in terms:
                 result, amount = computed[row.id], effective[row.id]
-                if result.volume != exact(row.volume) or half_up(amount, 2) != half_up(exact(row.amount), 2):
+                if ((row.basis is not None and result.base != exact(row.basis)) or result.volume != exact(row.volume)
+                        or half_up(amount, 2) != half_up(exact(row.amount), 2)):
                     raise ValueError("Объём или стоимость строки расходятся с расчётом")
                 if stage_for[row.rc_id] not in stages:
                     raise ValueError("Расчётная строка действует вне своего этапа")

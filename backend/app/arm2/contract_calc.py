@@ -167,6 +167,8 @@ class Result:
     base: Fraction
     volume: Fraction
     amount: Fraction
+    inputs: tuple[Fraction, ...] = ()
+    raw_base: Fraction | None = None
 
 
 @dataclass(frozen=True)
@@ -203,7 +205,7 @@ def distribute_money(areas: list[tuple[str, Fraction]], expected: Fraction, *, l
     return result
 
 
-def evaluate(rates: list[Rate], operands: dict[tuple[str, str | None], Operand]) -> dict[str, Result]:
+def evaluate(rates: list[Rate], operands: dict[tuple[str, str | None], Operand], *, errors=None) -> dict[str, Result]:
     """Evaluate the approved graph against operands resolved for the requested period."""
     pending = {row.id: row for row in rates}
     if len(pending) != len(rates):
@@ -267,15 +269,22 @@ def evaluate(rates: list[Rate], operands: dict[tuple[str, str | None], Operand])
             raise CalculationError("Неизвестный способ расчёта")
         if base < 0 or row.tariff < 0 or row.multiplicity <= 0:
             raise CalculationError("Проверьте объём, тариф и кратность")
+        raw_base = base
         base = half_up(base, row.base_scale)
         volume = half_up(base * row.multiplicity, row.volume_scale)
-        result = Result(base, volume, half_up(volume * row.tariff, row.money_scale))
+        result = Result(base, volume, half_up(volume * row.tariff, row.money_scale), tuple(items), raw_base)
         results[identifier] = result
         visiting.remove(identifier)
         return result
 
     for identifier in pending:
-        visit(identifier)
+        try:
+            visit(identifier)
+        except CalculationError as exc:
+            if errors is None:
+                raise
+            errors[identifier] = str(exc)
+            visiting.clear()
     return results
 
 

@@ -19,7 +19,7 @@ const methodNames = {
 const fieldTypes = {
   name: 'Название', number: 'Номер', source_locator: 'Источник в документе',
   valid_from: 'Действует с', valid_to: 'Действует до (не включая)', approved_amount: 'Стоимость этапа, ₽',
-  volume: 'Объём', tariff: 'Тариф, ₽', amount: 'Стоимость, ₽', basis: 'Исходный объём',
+  volume: 'Объём по документу', tariff: 'Тариф, ₽', amount: 'Стоимость по документу, ₽', basis: 'Исходный объём',
   multiplicity: 'Кратность', recurrence_text: 'Периодичность', value: 'Объём по территории',
   base_scale: 'Знаков в исходном объёме', volume_scale: 'Знаков в расчётном объёме', money_scale: 'Знаков в стоимости',
   proportion_numerator: 'Числитель доли', proportion_denominator: 'Знаменатель доли',
@@ -142,8 +142,8 @@ export default function ContractConditionEditor({base, revision, revisionVersion
           unit_id: work?.unit_id || (fields.work_id === previous?.values.work_id ? previous?.values.unit_id : null) || null,
           source_mk_term_id: source?.id ?? previous?.values.source_mk_term_id ?? null,
           coefficient: fields.coefficient ? decimal(fields.coefficient) : null,
-          method: fields.method, scope_level: fields.scope, area_id: fields.area_id || null, volume: decimal(fields.volume),
-          tariff: decimal(fields.tariff), amount: decimal(fields.amount), basis: fields.basis ? decimal(fields.basis) : null,
+          method: fields.method, scope_level: fields.scope, area_id: fields.area_id || null, volume: fields.volume ? decimal(fields.volume) : null,
+          tariff: decimal(fields.tariff), amount: fields.amount ? decimal(fields.amount) : null, basis: fields.basis ? decimal(fields.basis) : null,
           multiplicity: fields.multiplicity ? decimal(fields.multiplicity) : null, recurrence_text: fields.recurrence_text || null,
           base_scale: number('base_scale'), volume_scale: number('volume_scale'), money_scale: number('money_scale'),
           rounding_delta: fields.rounding_delta ? decimal(fields.rounding_delta) : null,
@@ -222,10 +222,10 @@ export default function ContractConditionEditor({base, revision, revisionVersion
           <option value="STAGE">Этап</option><option value="AREA">Территория</option><option value="CELL">Клетки</option>
         </select></label>
         {picker('area_id', 'Территория договора', areas.data?.items ?? [], fields.method === 'AREA_OP')}
-        {field('volume', true)}{field('tariff', true)}{field('amount', true)}
+        {field('volume')}{field('tariff', true)}{field('amount')}
         {field('basis')}{field('multiplicity')}{field('recurrence_text')}
         {field('base_scale')}{field('volume_scale')}{field('money_scale')}
-        {!subcontract && fields.area_id && <>{field('area_order')}{field('rounding_delta')}{field('rounding_reason')}</>}
+        {!subcontract && fields.area_id && <>{field('area_order')}</>}
         {fields.method === 'PROPORTIONAL_STAGE' && <>{field('proportion_numerator', true)}{field('proportion_denominator', true)}</>}
       </>}
       {entry === 'allocations' && <>

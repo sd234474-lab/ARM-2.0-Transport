@@ -68,7 +68,7 @@ def _scope(db, manifest, *, project, image_sha, expected_sha):
     revision = db.scalar(text("SELECT version_num FROM alembic_version"))
     database = db.scalar(select(func.current_database()))
     if (settings().app_env != "test" or settings().arm2_document_storage_provider != "LOCAL"
-            or database != TARGET_DB or revision != "0080" or project != TARGET_PROJECT
+            or database != TARGET_DB or revision not in {"0080", "0081"} or project != TARGET_PROJECT
             or manifest.target != TARGET_PROJECT or manifest.base_sha != BASE
             or image_sha != expected_sha or len(expected_sha) != 40
             or any(c not in "0123456789abcdef" for c in expected_sha)):

@@ -89,7 +89,7 @@ def test_contract_card_document_parent_and_access(directory):
     assert client.get(path + "/documents/" + doc["id"]).status_code == 403
 
 
-@pytest.mark.parametrize("from_amendment", [False, True])
+@pytest.mark.parametrize("from_amendment", [False, True, "draft"])
 def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, tmp_path, from_amendment):
     client, db = directory
     fake = FakeDisk(tmp_path / "disk")
@@ -173,6 +173,33 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     report = ok(client.get(rev_path + "/preview"))
     assert report == {"total": "18.00", "signed_amount": "18.000", "stage_count": 1, "rate_count": 2,
                       "matches_signed_amount": True}
+    price = rev_path + "/price"
+    assert ok(client.get(price))["match"]
+    if from_amendment == "draft":
+        command = {"contract_version": 8, "expected_version": 6, "term": cell_rate["id"],
+                   "fields": {"amount": None, "volume": None}, "reason": "Уточнение", "save": True}
+        result = ok(client.post(price, json=command))
+        assert not result["after"]["match"]
+        line = ok(client.get(price))["stages"][0]["lines"][1]
+        assert line["volume"]["calc"] == "5.5" and line["volume"]["signed"] is None
+        assert line["amount"]["delta"] is None
+        assert client.get(rev_path + "/preview").status_code == 422
+        assert client.post(price, json=command).status_code == 409
+        ok(client.post(price, json={**command, "expected_version": result["revision_version"],
+                                    "contract_version": result["contract_version"],
+                                    "fields": {"amount": "5.50", "volume": "5.5"}}))
+        assert ok(client.get(price))["match"]
+        return
+    dry = {"contract_version": 8, "expected_version": 6, "op": amount["id"], "fields": {"value": "105.5"}}
+    modified = ok(client.post(price, json=dry))
+    assert modified["after"]["amount"]["calc"] == "118"
+    assert modified["after"]["amount"]["change"] == "100"
+    assert not modified["after"]["match"]
+    assert ok(client.get(price))["amount"]["calc"] == "18"
+    assert client.post(price, json={**dry, "expected_version": 5}).status_code == 409
+    with monkeypatch.context() as patch:
+        patch.setattr("app.arm2.contract_price.has_permission", lambda *_: False)
+        assert client.get(price).status_code == 403
     action = {"contract_version": 8, "expected_version": 6, "key": str(uuid4())}
     result = ok(client.post(rev_path + "/approve", json=action))
     assert result == {"contract_version": 9, "revision_version": 7}
@@ -223,6 +250,11 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     assert distribution["remaining"] == "0" and distribution["allocated"] == "11/2"
     assert distribution["items"] == [{"name": name, "volume": "11/4", "share": "1/2"}
                                      for name in ("Клетка А", "Клетка Б")]
+    parts = price + "/" + str(cell_rate["id"]) + when + "&area=" + area["condition"]["area_id"]
+    chosen = "&chosen=" + cell_a["id"]
+    estimate = ok(client.get(parts + chosen + chosen))
+    assert estimate["complete"] and estimate["estimate"]["cost"] == "2.75"
+    assert client.get(parts + "&chosen=foreign").status_code == 422
     linked = ok(client.get(link + "/rates" + when))
     assert len(linked) == 1 and linked[0]["position"] == "2" and linked[0]["contribution"] == "11/2"
     breakdown = rev_path + f"/rates/{cell_rate['rc_id']}/breakdown"

@@ -159,7 +159,7 @@ def test_seasonal_terms_do_not_repeat_year_round_amount(monkeypatch):
     rev = SimpleNamespace(id="r", effective_from=first, approved_at=None, basis_document_revision_id="basis")
     stage = SimpleNamespace(id=1, stage_id="s", valid_from=first, valid_to=end, supersedes_id=None, approved_amount=6)
     rates = [SimpleNamespace(id=i, rc_id=str(i), area_id=None, valid_from=a, valid_to=b, supersedes_id=None,
-                             unit_id="u", volume=i, tariff=1, amount=i)
+                             unit_id="u", volume=i, tariff=1, amount=i, rounding_delta=None, basis=None)
              for i, (a, b) in enumerate(((first, end), (first, change), (change, end)), 1)]
     monkeypatch.setattr(contract_terms, "timeline", lambda *_: {
         "stages": [(stage, rev)], "rates": [(row, rev) for row in rates], "quantities": []

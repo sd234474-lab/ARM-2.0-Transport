@@ -1,3 +1,4 @@
+import PriceTree from './PriceTree';
 import {useEffect, useRef, useState} from 'react';
 import {ApiError} from '../api';
 import {detail} from './api';
@@ -12,7 +13,7 @@ type Selection = {row: Indicator; column: string; button: HTMLButtonElement};
 type Version = {id: string; current: boolean; state: string; method: string; certainty: string; from: string; to: string | null};
 type Distribution = {versions: Version[]; selected?: string; source: string; combined: boolean; complete: boolean;
   allocated: string; remaining: string; basis: string; items: {name: string; volume: string; share: string | null}[]};
-type Rate = {position: string; stage: string; name: string; work: string | null; unit: string | null;
+type Rate = {term?:number;position: string; stage: string; name: string; work: string | null; unit: string | null;
   from: string; to: string | null; factor: string; contribution: string; formula: {name: string; factor: string; subtract: boolean}[];
   method: string; multiple: string; proportion: string | null; volume: string; basis: string | null; tariff: string; amount: string};
 
@@ -56,7 +57,7 @@ function Failure({error, retry}: {error: unknown; retry: () => void}) {
   return <ErrorMessage error={error} retry={retry}/>;
 }
 
-export default function QuantityMatrix({path, initial, label}: {path: string; initial: string; label: string}) {
+export default function QuantityMatrix({path, initial, label, focus}: {focus?:string; path: string; initial: string; label: string}) {
   const [day, setDay] = useState(initial);
   const matrix = useLoad(signal => detail<Matrix>(path + (day ? '?day=' + day : ''), signal), [path, day]);
   return <div className="op-matrix">
@@ -67,12 +68,12 @@ export default function QuantityMatrix({path, initial, label}: {path: string; in
     <Failure error={matrix.error} retry={matrix.reload}/>
     {matrix.loading && <p role="status">Загружаем объёмы…</p>}
     {matrix.data && (matrix.data.rows.length ?
-      <Grid key={matrix.data.day} data={matrix.data} path={path} label={label}/> :
+      <Grid focus={focus} key={matrix.data.day} data={matrix.data} path={path} label={label}/> :
       <p>На эту дату собственные объёмные показатели договора не заданы.</p>)}
   </div>;
 }
 
-function Grid({data, path, label}: {data: Matrix; path: string; label: string}) {
+function Grid({data, path, label, focus}: {focus?:string; data: Matrix; path: string; label: string}) {
   const [search, setSearch] = useState('');
   const [hidden, setHidden] = useState<string[]>([]);
   const [pick, choose] = useState<Selection>();
@@ -81,6 +82,11 @@ function Grid({data, path, label}: {data: Matrix; path: string; label: string}) 
   const {areas, rows} = data;
   const visible = areas.filter(a => !hidden.includes(a.id));
   const filtered = rows.filter(r => (r.position + ' ' + r.name).toLowerCase().includes(search.trim().toLowerCase()));
+  useEffect(()=>{
+    if(focus) scroll.current?.querySelectorAll<HTMLButtonElement>('button[data-value]').forEach(button=>{
+      if(button.dataset.value===focus)button.click();
+    });
+  },[focus]);
   function close() {
     const button = pick?.button;
     choose(undefined);
@@ -92,7 +98,7 @@ function Grid({data, path, label}: {data: Matrix; path: string; label: string}) 
   function field(row: Indicator, column: string, caption: string, value?: string | null) {
     const current = pick?.column === column && pick.row === row;
     return <td key={column} className={column === 'total' ? 'op-total' : ''} data-column={pick?.column === column}>
-      <button type="button" aria-pressed={current} aria-label={[row.name, caption, value == null ? 'Нет значения' : numberText(value)].join(' · ')}
+      <button type="button" data-value={row.values[column]?.id} aria-pressed={current} aria-label={[row.name, caption, value == null ? 'Нет значения' : numberText(value)].join(' · ')}
         onClick={event => {
           if (current) return close();
           const box = scroll.current!;
@@ -212,6 +218,7 @@ function Cells({query, unit}: {query: string; unit: string}) {
 }
 
 function Rates({query, value, unit}: {query: string; value: string; unit: string}) {
+  const [picked,pick]=useState<number>();
   const {loading, error, reload, data} = useLoad(signal => detail<Rate[]>(query, signal), [query]);
   return <>
     <Failure error={error} retry={reload}/>
@@ -225,6 +232,8 @@ function Rates({query, value, unit}: {query: string; value: string; unit: string
         <strong>{numberText(value)} {unit} × {numberText(rate.factor)} = {numberText(rate.contribution)} {rate.unit}</strong>
         <p>Вклад в базу расчёта. Объём позиции этапа · {numberText(rate.volume)} {rate.unit}</p>
         <details><summary>Открыть позицию РЦ № {rate.position}</summary>
+           {rate.term&&<><button type="button" onClick={()=>pick(picked===rate.term?undefined:rate.term)}>{picked===rate.term?'К показателю':'Полный расчёт позиции'}</button>
+          {picked===rate.term&&<PriceTree focus={picked} path={query.split('/matrix/')[0]+'/price'}/>}</>}
           <p>{rate.name} · {period(rate.from, rate.to)}</p>
           <p>{rate.proportion && '('}{rate.formula.map((term, i) => (i ? term.subtract ? ' − ' : ' + ' : '') +
             term.name + ' × ' + numberText(term.factor)).join('')}

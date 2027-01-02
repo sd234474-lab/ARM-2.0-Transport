@@ -200,9 +200,9 @@ class RateTerms(DatedTerms, Base):
     unit_id: Mapped[str | None] = mapped_column(String, ForeignKey("arm2_units.id"), index=True)
     area_id: Mapped[str | None] = mapped_column(index=True)
     basis: Mapped[Decimal | None] = mapped_column(Numeric)
-    volume: Mapped[Decimal] = mapped_column(Numeric)
+    volume: Mapped[Decimal | None] = mapped_column(Numeric)
     tariff: Mapped[Decimal] = mapped_column(Numeric)
-    amount: Mapped[Decimal] = mapped_column(Numeric)
+    amount: Mapped[Decimal | None] = mapped_column(Numeric)
     multiplicity: Mapped[Decimal | None] = mapped_column(Numeric)
     recurrence_text: Mapped[str | None]
     coefficient: Mapped[Decimal | None] = mapped_column(Numeric)

@@ -63,6 +63,10 @@ def test_0080_preserves_existing_geography_measurement_and_history(qa):
         assert connection.scalar(text("SELECT count(*) FROM arm2_units WHERE archive_state='ACTIVE'")) == 5
         assert snapshot(connection) == before
         assert connection.scalar(text("SELECT count(*) FROM arm2_contracts")) == 0
+    command.upgrade(config(), "0081")
+    with engine.connect() as connection:
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0081"
+        assert snapshot(connection) == before
     restored = client.get(download)
     assert restored.status_code == 200 and restored.content == original
     command.downgrade(config(), "0079")

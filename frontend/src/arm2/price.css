@@ -1,0 +1,18 @@
+.rc-tree {margin-block: 1rem; color: #223b35; min-width: 0; overflow-x:auto}
+.rc-tree summary {cursor:pointer; padding: .7rem; border-bottom:1px solid #dae6df; background:#edf4ee}
+.rc-tree summary b {float:right;margin-left:1rem}
+.rc-tree details details {margin-left:.9rem}
+.rc-tree details details summary {background:#f7faf8}
+.rc-tree details details details summary {background:white}
+.rc-tree .rc-body {border-left:3px solid #397562;padding:.8rem;overflow:auto}
+.rc-tree .rc-summary,.rc-tree .rc-cell {display:flex;align-items:center;gap:1rem;flex-wrap:wrap}
+.rc-tree .rc-summary {margin: .8rem 0;gap:2rem}
+.rc-summary strong,.rc-tree small {display:block}
+.rc-summary strong {font-size:1.15rem}
+.rc-num,.rc-tree td:not(:first-child,:last-child) {white-space:nowrap;font-variant-numeric:tabular-nums}
+.rc-tree [data-bad=true] {color:#963d13}
+.rc-tree table {width:100%;margin-block:.75rem}
+.rc-tree input[type=checkbox] {width:1rem;height:1rem;margin-right:.5rem}
+.rc-tree .rc-cell details {flex:1}
+.rc-tree .arm2-actions {margin-block:.75rem;flex-wrap:wrap}
+.rc-tree .arm2-actions>* {max-width: min(100%,24rem)}

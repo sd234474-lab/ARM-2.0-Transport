@@ -107,7 +107,7 @@ def expand(db, user, contract, revision, day, value_id, view, version_id):
     return _cells(db, contract, value, day, version_id)
 
 
-def _cells(db, contract, value, day, version_id):
+def _cells(db, contract, value, day, version_id, *, ids=False):
     territory = db.get(m.ContractArea, value.area_id).territory_id
     versions = db.scalars(select(m.ContractCellVersion).join(
         m.CellVersionBasis, m.CellVersionBasis.version_id == m.ContractCellVersion.id
@@ -142,7 +142,7 @@ def _cells(db, contract, value, day, version_id):
             share = Fraction(item.numerator, item.denominator)
         elif chosen.method == "EVEN" and not basis:
             share = Fraction(1, projection["eligible_count"])
-        parts.append({"name": name, "volume": str(volume), "share": str(share) if share is not None else None})
+        parts.append({**({"id": item.cell_id} if ids else {}), "name": name, "volume": str(volume), "share": str(share) if share is not None else None})
     return {**result, "selected": chosen.id, "basis": str(basis), "combined": len(chosen.basis_ids) > 1,
             "source": chosen.source_locator, "complete": projection["complete"], "items": parts,
             "remaining": str(projection["remaining"]), "allocated": str(basis - projection["remaining"])}
@@ -184,14 +184,14 @@ def _rates(db, user, contract, revision, value):
             formula.append({"name": name, "factor": str(Fraction(term.numerator, term.denominator)),
                             "subtract": bool(term.rc_id and rate.method == "RESIDUAL_RC" and term != terms[0])})
         result.append({
-            "position": rc.position, "stage": stage.name, "name": rate.name,
+            "term": rate.id, "position": rc.position, "stage": stage.name, "name": rate.name,
             "work": db.get(Work, rate.work_id).name if rate.work_id else None,
             "unit": unit.symbol if unit else None, "from": rate.valid_from, "to": rate.valid_to,
             "method": rate.method, "factor": str(factor), "contribution": str(exact(value.value) * factor),
             "formula": formula, "multiple": str(exact(rate.multiplicity)) if rate.multiplicity is not None else "1",
             "proportion": str(Fraction(rate.proportion_numerator, rate.proportion_denominator))
             if rate.proportion_denominator else None,
-            "volume": format(rate.volume, "f"), "basis": format(rate.basis, "f") if rate.basis is not None else None,
-            "tariff": format(rate.tariff, "f"), "amount": format(rate.amount, "f"),
+            "volume": None if rate.volume is None else format(rate.volume, "f"), "basis": format(rate.basis, "f") if rate.basis is not None else None,
+            "tariff": format(rate.tariff, "f"), "amount": None if rate.amount is None else format(rate.amount, "f"),
         })
     return sorted(result, key=lambda r: (r["from"], _order(r["position"])))

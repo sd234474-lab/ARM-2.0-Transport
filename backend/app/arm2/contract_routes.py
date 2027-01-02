@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import aliased
 
-from app.arm2 import contract_cells, contract_matrix
+from app.arm2 import contract_cells, contract_matrix, contract_price
 from app.arm2 import contract_store as store
 from app.arm2.contract_calc import Period, applicable_period, exact
 from app.arm2.contract_models import (
@@ -324,6 +324,8 @@ def put_revision(identifier: str, revision_id: str, body: RevisionUpdate, db: Db
 @router.post("/{identifier}/revisions/{revision_id}/conditions", status_code=201)
 def post_condition(identifier: str, revision_id: str, body: ConditionWrite, db: Db, user: Editor):
     def operation():
+        if body.group == "rates" and body.values.get("rounding_delta") is not None:
+            raise ValueError("Подтвердите поправку в расчёте цены")
         contract, revision, condition = store.add_condition(db, user, identifier, revision_id, body.group,
             body.values, body.operands, identity=body.identity, version=body.expected_version,
             contract_version=body.contract_version)
@@ -452,17 +454,92 @@ def _section_data(db, user, contract, revision, section, offset):
             work = db.get(Work, source.work_id) if source and has_permission(user, Permission.ARM2_WORK_VIEW) else None
             record.update(name=row.name, condition_id=row.id, stage=stage.name, number=root.position,
                           unit=unit.symbol if unit else None, work=work.name if work else None,
-                          volume=format(row.volume, "f"), tariff=format(row.tariff, "f"), amount=format(row.amount, "f"),
+                          volume=None if row.volume is None else format(row.volume, "f"), tariff=format(row.tariff, "f"),
+                          amount=None if row.amount is None else format(row.amount, "f"),
                           method=row.method)
         data.append(record)
     return {"items": data, "matched": len(rows)}
 
 
+class PriceCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: StrictInt
+    contract_version: StrictInt
+    save: bool = False
+    term: StrictInt | None = None
+    op: StrictStr | None = None
+    fields: dict[str, StrictStr | None] = Field(default_factory=dict)
+    reason: str = Field("", max_length=500)
+    confirm: bool | None = None
+    token: str | None = None
+    target: str | None = None
+
+
+@router.get("/{identifier}/revisions/{revision_id}/price")
+def price(identifier: str, revision_id: str, db: Db, user: Viewer):
+    return translated(
+        db,
+        lambda: contract_price.report(
+            db, user, store.get(db, "CONTRACT", identifier), _revision(db, identifier, revision_id)
+        ),
+    )
+
+
+@router.get("/{identifier}/revisions/{revision_id}/price/{term_id}")
+def price_parts(
+    identifier: str,
+    revision_id: str,
+    term_id: int,
+    day: date,
+    db: Db,
+    user: Viewer,
+    area: str | None = None,
+    chosen: Annotated[list[str] | None, Query()] = None,
+    stage: bool = False,
+    components: Annotated[list[str] | None, Query()] = None,
+):
+    return translated(
+        db,
+        lambda: contract_price.detail(
+            db,
+            user,
+            store.get(db, "CONTRACT", identifier),
+            _revision(db, identifier, revision_id),
+            term_id,
+            day,
+            area,
+            chosen or (),
+            stage,
+            components or (),
+        ),
+    )
+
+
+@router.post("/{identifier}/revisions/{revision_id}/price")
+def price_update(identifier: str, revision_id: str, body: PriceCommand, db: Db, user: Editor):
+    def operation():
+        result = contract_price.change(db, user, identifier, revision_id, body)
+        if body.save:
+            db.commit()
+        else:
+            db.rollback()
+        return result
+
+    return translated(db, operation)
+
+
 @router.get("/{identifier}/revisions/{revision_id}/matrix")
 def op_matrix(identifier: str, revision_id: str, db: Db, user: Viewer, day: date | None = None):
-    return translated(db, lambda: contract_matrix.matrix(
-        db, user, store.get(db, "CONTRACT", identifier), _revision(db, identifier, revision_id), day,
-    ))
+    return translated(
+        db,
+        lambda: contract_matrix.matrix(
+            db,
+            user,
+            store.get(db, "CONTRACT", identifier),
+            _revision(db, identifier, revision_id),
+            day,
+        ),
+    )
 
 
 @router.get("/{identifier}/revisions/{revision_id}/matrix/{value_id}/{view}")

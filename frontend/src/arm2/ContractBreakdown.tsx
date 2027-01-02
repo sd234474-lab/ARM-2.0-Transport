@@ -1,3 +1,4 @@
+import PriceTree from './PriceTree';
 import {useState} from 'react';
 import {Link} from 'react-router-dom';
 import {detail} from './api';
@@ -7,7 +8,7 @@ import {ErrorMessage, useLoad} from './shared';
 import type {Can} from './Workspace';
 
 export const sectionNames = {
-  stages: 'Этапы', areas: 'Территории', quantities: 'Объёмы работ', rates: 'Расчётные строки', links: 'Связанные договоры',
+  stages: 'Этапы', areas: 'Территории', quantities: 'Объёмы работ', rates: 'Расчёт цены', links: 'Связанные договоры',
 };
 export type ContractSection = keyof typeof sectionNames;
 type Revision = {id: string; version: number; document_date: string | null; effective_from: string | null;
@@ -45,7 +46,7 @@ export default function ContractBreakdown({base, section, contractVersion, edita
   const revisions = useLoad(signal => needsRevision ? detail<Revision[]>(base + '/revisions', signal) : Promise.resolve([]), [base, needsRevision, contractVersion]);
   const revision = picked || revisions.data?.find(row => row.state === 'APPROVED')?.id || revisions.data?.[0]?.id || '';
   const selected = revisions.data?.find(row => row.id === revision);
-  const query = section === 'quantities' ? '' : related ? base + '/links' : revision ? base + '/revisions/' + revision + '/conditions/' + section : '';
+  const query = section === 'quantities' || section === 'rates' ? '' : related ? base + '/links' : revision ? base + '/revisions/' + revision + '/conditions/' + section : '';
   const data = useLoad(signal => query ? detail<Page>(query + '?offset=' + offset, signal) : Promise.resolve(undefined), [query, offset, contractVersion]);
 
   return <section aria-label={sectionNames[section]}>
@@ -63,62 +64,29 @@ export default function ContractBreakdown({base, section, contractVersion, edita
       <ContractConditionEditor key={revision + section} base={base} revision={revision} revisionVersion={selected.version}
         contractVersion={contractVersion} section={section} can={can} changed={changed} subcontract={subcontract}
         amendment={selected.basis_kind === 'AMENDMENT'}/>}
+    {section === 'rates' && selected && <PriceTree key={revision+contractVersion} path={base+'/revisions/'+revision+'/price'}
+      edit={editable&&selected.state==='DRAFT'?{version:selected.version,contract:contractVersion,approve:can('arm2_contract_approve'),changed}:undefined}/>}
     {section === 'quantities' && selected && <QuantityMatrix key={revision + ':' + contractVersion}
       path={base + '/revisions/' + revision + '/matrix'} initial={selected.effective_from ?? ''}
       label={[selected.basis_kind === 'ORIGINAL' ? 'Основной договор' : 'Соглашение', dateText(selected.document_date),
         status[selected.state]].join(' · ')}/>}
     {!!data.data?.items.length && <div className="arm2-table arm2-catalog-table"><table>
       <thead><tr><th>Название</th>{columns[section].map(col => <th key={col.label}>{col.label}</th>)}
-        {!related && <th>Применимость</th>}{(section === 'rates' && !subcontract) && <th>Детализация</th>}</tr></thead>
+        {!related && <th>Применимость</th>}{section === 'stages' && <th>Детализация</th>}</tr></thead>
       <tbody>{data.data.items.map((row, index) => <tr key={row.id + ':' + index}>
         <td>{row.related_id ? <Link to={'/arm2/contract/' + row.related_id}>{[row.number, row.name].filter(Boolean).join(' · ') || 'Договор без названия'}</Link>
           : row.name ?? 'Название недоступно'}</td>
         {columns[section].map(col => <td key={col.label}>{col.value(row) ?? '—'}</td>)}
         {!related && <td>{period(row.from, row.to)}</td>}
-        {section === 'rates' && !subcontract && <td><button type="button" aria-expanded={expanded === row.id}
-          onClick={() => setExpanded(expanded === row.id ? '' : row.id)}>Разбивка расчёта</button></td>}
+        {section === 'stages' && <td><button type="button" aria-expanded={expanded === row.number}
+          onClick={() => setExpanded(expanded === row.number ? '' : row.number??'')}>Разбивка расчёта</button></td>}
       </tr>)}</tbody>
     </table></div>}
-    {!!expanded && section === 'rates' && <RateBreakdown key={expanded + revision} rate={expanded} base={base}
-      revision={revision} initial={selected?.effective_from ?? ''}/>}
+    {!!expanded && section === 'stages' && <PriceTree key={expanded+revision} path={base+'/revisions/'+revision+'/price'} stage={expanded}/>}
     {data.data && (offset > 0 || data.data.matched > 50) && <div className="arm2-actions">
       <button type="button" disabled={!offset} onClick={() => {setExpanded(''); setOffset(offset - 50);}}>Предыдущая страница</button>
       <button type="button" disabled={offset + 50 >= data.data.matched}
         onClick={() => {setExpanded(''); setOffset(offset + 50);}}>Следующая страница</button>
     </div>}
-  </section>;
-}
-
-function RateBreakdown({base, revision, rate, initial}: {base: string; revision: string; rate: string; initial: string}) {
-  const [day, setDay] = useState(initial);
-  const [calculationDate, setCalculationDate] = useState(initial);
-  const [level, setLevel] = useState('AREA');
-  const [query, setQuery] = useState('');
-  const data = useLoad(signal => query ? detail<RatePart[]>(
-    base + '/revisions/' + revision + '/rates/' + rate + '/breakdown?' + query, signal,
-  ) : Promise.resolve(undefined), [base, revision, rate, query]);
-  return <section aria-label="Разбивка расчёта">
-    <form onSubmit={event => {
-      event.preventDefault();
-      const request = new URLSearchParams({day, calculation_date: calculationDate, level}).toString();
-      if (request === query) data.reload();
-      else setQuery(request);
-    }}>
-      <div className="arm2-grid">
-        <label className="arm2-field">Дата выполнения<input type="date" required value={day} onChange={event => setDay(event.target.value)}/></label>
-        <label className="arm2-field">Дата расчёта<input type="date" required value={calculationDate}
-          onChange={event => setCalculationDate(event.target.value)}/></label>
-        <label className="arm2-field">Разбивка<select value={level} onChange={event => setLevel(event.target.value)}>
-          <option value="AREA">По территориям</option><option value="CELL">По клеткам</option>
-        </select></label>
-      </div>
-      <button type="submit" disabled={data.loading}>Показать расчёт</button>
-    </form>
-    <ErrorMessage error={data.error} retry={data.reload}/>
-    {data.data && <div className="arm2-table arm2-catalog-table"><table>
-      <thead><tr><th>Территория</th><th>Клетка</th><th>Объём</th><th>Стоимость, ₽</th></tr></thead>
-      <tbody>{data.data.map((part, index) => <tr key={index}><td>{part.area}</td><td>{part.cell ?? '—'}</td>
-        <td>{fraction(part.volume)}</td><td>{fraction(part.cost)}</td></tr>)}</tbody>
-    </table></div>}
   </section>;
 }
