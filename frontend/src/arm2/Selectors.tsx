@@ -27,13 +27,17 @@ function Picker({label, selected, load, resolve, change, disabled = false, ident
   </div>;
 }
 
-export function PartyPicker({kind, selected, change}: {kind: 'CP' | 'ORG'; selected: string; change: (id: string) => void}) {
+export function PartyPicker({kind, selected, change, label, hideIdentifier = false, disabled = false}: {
+  kind: 'CP' | 'ORG'; selected: string; change: (id: string) => void; label?: string;
+  hideIdentifier?: boolean; disabled?: boolean;
+}) {
   const path = catalogs[kind].path;
-  return <Picker label={kind === 'CP' ? 'Контрагент' : 'Организация'} selected={selected} identity={kind}
+  return <Picker label={label ?? (kind === 'CP' ? 'Контрагент' : 'Организация')} selected={selected} identity={kind}
+    disabled={disabled}
     clearLabel={kind === 'CP' ? 'Выберите контрагента' : 'Выберите организацию'} change={change}
     resolve={signal => selected ? detail<RecordData>(`${path}/${encodeURIComponent(selected)}`, signal).then(row => row.name) : Promise.resolve('')}
     load={async (q, signal) => (await searchPage(path, new URLSearchParams({q, limit: '100'}), signal)).items.map(row => ({
-      id: row.id, name: row.name, hint: row.inn ? `ИНН ${row.inn}` : row.id,
+      id: row.id, name: row.name, hint: row.inn ? `ИНН ${row.inn}` : hideIdentifier ? undefined : row.id,
     }))}/>;
 }
 

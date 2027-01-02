@@ -10,11 +10,13 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.arm2.document_parents import PARENT_CHECK
 from app.db import Base
 
 
 class Document(Base):
     __tablename__ = "arm2_documents"
+    __mapper_args__ = {"eager_defaults": False}
     id: Mapped[str] = mapped_column(String, primary_key=True)
     parent_type: Mapped[str] = mapped_column(String, nullable=False)
     parent_id: Mapped[str] = mapped_column(String, nullable=False)
@@ -46,11 +48,16 @@ class Document(Base):
         Computed("CASE WHEN parent_type='VEH' THEN parent_id END", persisted=True),
         ForeignKey("arm2_vehicles.id", ondelete="RESTRICT"),
     )
+    _contract: Mapped[str | None] = mapped_column(
+        String, Computed("CASE WHEN parent_type='CONTRACT' THEN parent_id END", persisted=True),
+        ForeignKey("arm2_contracts.id", name="fk_arm2_documents_contract", use_alter=True, ondelete="RESTRICT"),
+        deferred=True,
+    )
     __table_args__ = (
         ForeignKeyConstraint(["current_revision_id", "id"], ["arm2_document_revisions.id", "arm2_document_revisions.document_id"], name="fk_arm2_document_current_revision", use_alter=True, ondelete="RESTRICT"),
         CheckConstraint("id ~ '^DOCUMENT-[0-9]{6,}$'", name="ck_arm2_documents_id"),
         CheckConstraint(
-            "(parent_type='CP' AND parent_id ~ '^CP-[0-9]{6,}$') OR (parent_type='ORG' AND parent_id ~ '^ORG-[0-9]{6,}$') OR (parent_type='VEH' AND parent_id ~ '^VEH-[0-9]{6,}$')",
+            PARENT_CHECK,
             name="ck_arm2_documents_parent",
         ),
         CheckConstraint(

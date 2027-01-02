@@ -2,6 +2,7 @@ from sqlalchemy import BigInteger, CheckConstraint, Integer, String, UniqueConst
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.arm2.document_parents import KIND_PARENTS_CHECK
 from app.db import Base
 
 
@@ -26,9 +27,7 @@ class DocumentKind(Base):
         CheckConstraint("version > 0", name="ck_arm2_document_kinds_version"),
         UniqueConstraint("name", name="uq_arm2_document_kinds_name"),
         CheckConstraint(
-            "applicable_object_types IN ('[\"CP\"]'::jsonb, '[\"ORG\"]'::jsonb, '[\"VEH\"]'::jsonb, "
-            "'[\"CP\",\"ORG\"]'::jsonb, '[\"CP\",\"VEH\"]'::jsonb, '[\"ORG\",\"VEH\"]'::jsonb, "
-            "'[\"CP\",\"ORG\",\"VEH\"]'::jsonb)",
+            KIND_PARENTS_CHECK,
             name="ck_arm2_document_kinds_parents",
         ),
         CheckConstraint(

@@ -1,6 +1,6 @@
 """Measurement directory endpoints using the existing ARM2 permission and SAVE contracts."""
 
-from typing import Annotated, Callable
+from typing import Annotated, Callable, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
@@ -35,6 +35,7 @@ class GroupCreate(Command):
 class GroupUpdate(Command):
     expected_version: StrictInt = Field(gt=0)
     name: StrictStr
+    archive_state: Literal["ACTIVE", "ARCHIVED"] | None = None
 
 
 class UnitCreate(Command):
@@ -48,6 +49,7 @@ class UnitUpdate(Command):
     name: StrictStr
     symbol: StrictStr
     factor: StrictStr | None = None
+    archive_state: Literal["ACTIVE", "ARCHIVED"] | None = None
 
 
 def _result(db: Db, operation: Callable, *, write: bool = False):
@@ -69,20 +71,25 @@ def _result(db: Db, operation: Callable, *, write: bool = False):
 
 def _unit(row: Unit, group: UnitGroup) -> dict:
     return {"id": row.id, "name": row.name, "symbol": row.symbol, "group_id": row.group_id,
-            "factor": row.factor, "version": row.version, "group_name": group.name, "is_base": row.id == group.base_unit_id}
+            "factor": row.factor, "version": row.version, "group_name": group.name,
+            "archive_state": row.archive_state, "group_archive_state": group.archive_state,
+            "is_base": row.id == group.base_unit_id}
 
 
 def _group(row: UnitGroup) -> dict:
-    return {"id": row.id, "name": row.name, "version": row.version, "base_unit_id": row.base_unit_id}
+    return {"id": row.id, "name": row.name, "version": row.version, "base_unit_id": row.base_unit_id,
+            "archive_state": row.archive_state}
 
 
-def _tree(db: Db, group_id: str | None = None) -> list[dict]:
+def _tree(db: Db, group_id: str | None = None, *, include_archive: bool = True) -> list[dict]:
     query = select(UnitGroup, Unit).join(Unit, Unit.group_id == UnitGroup.id).order_by(
         UnitGroup.id, (Unit.id == UnitGroup.base_unit_id).desc(), Unit.id,
     )
     if group_id is not None:
         OBJECT_REGISTRY.require("UNIT-GRP").validate_id(group_id)
         query = query.where(UnitGroup.id == group_id)
+    if not include_archive:
+        query = query.where(UnitGroup.archive_state == "ACTIVE", Unit.archive_state == "ACTIVE")
     groups = {}
     for group, unit in db.execute(query):
         if group.id not in groups:
@@ -92,8 +99,8 @@ def _tree(db: Db, group_id: str | None = None) -> list[dict]:
 
 
 @router.get("/unit-groups")
-def list_groups(db: Db, _: Viewer):
-    return _result(db, lambda: _tree(db))
+def list_groups(db: Db, _: Viewer, include_archive: bool = False):
+    return _result(db, lambda: _tree(db, include_archive=include_archive))
 
 
 @router.get("/unit-groups/{group_id}")
@@ -117,7 +124,8 @@ def post_group(body: GroupCreate, db: Db, user: Editor):
 @router.put("/unit-groups/{group_id}")
 def put_group(group_id: str, body: GroupUpdate, db: Db, user: Editor):
     return _result(
-        db, lambda: _group(store.rename_group(db, user, group_id, body.expected_version, body.name)), write=True,
+        db, lambda: _group(store.rename_group(db, user, group_id, body.expected_version, body.name,
+                                             archive_state=body.archive_state)), write=True,
     )
 
 

@@ -6,6 +6,11 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
 
+CONTRACT_HISTORY_TYPES = (
+    "CONTRACT", "CONTRACT-REV", "CONTRACT-STAGE", "CONTRACT-AREA", "CONTRACT-OP", "CONTRACT-OP-VALUE",
+    "CONTRACT-RC", "CONTRACT-ALLOC", "CONTRACT-CELL-VER", "CONTRACT-CELL-ITEM",
+)
+
 
 class HistoryEvent(Base):
     __tablename__ = "arm2_history_events"
@@ -31,7 +36,8 @@ class HistoryEvent(Base):
     __table_args__ = (
         CheckConstraint(
             "object_type IN ('TYPE','VEH','CP','ORG','CPREP','ORGREP','DOC-KIND','DOCUMENT',"
-            "'APPROVAL','APPROVAL-ITEM','UNIT','UNIT-GRP','TERR','CELL')",
+            "'APPROVAL','APPROVAL-ITEM','UNIT','UNIT-GRP','TERR','CELL','WORK',"
+            + ",".join(repr(kind) for kind in CONTRACT_HISTORY_TYPES) + ")",
             name="ck_arm2_history_object_type",
         ),
         CheckConstraint(
@@ -48,7 +54,10 @@ class HistoryEvent(Base):
             "(object_type = 'UNIT' AND object_id ~ '^UNIT-[0-9]{6,}$') OR "
             "(object_type = 'UNIT-GRP' AND object_id ~ '^UNIT-GRP-[0-9]{6,}$') OR "
             "(object_type = 'TERR' AND object_id ~ '^TERR-[0-9]{6,}$') OR "
-            "(object_type = 'CELL' AND object_id ~ '^CELL-[0-9]{6,}$')",
+            "(object_type = 'CELL' AND object_id ~ '^CELL-[0-9]{6,}$') OR "
+            "(object_type = 'WORK' AND object_id ~ '^WORK-[0-9]{6,}$') OR "
+            + " OR ".join(f"(object_type = '{kind}' AND object_id ~ '^{kind}-[0-9]{{6,}}$')"
+                          for kind in CONTRACT_HISTORY_TYPES),
             name="ck_arm2_history_object_id",
         ),
         CheckConstraint("operation IN ('CREATED', 'UPDATED', 'MARKED', 'UNMARKED', 'DELETED')", name="ck_arm2_history_operation"),

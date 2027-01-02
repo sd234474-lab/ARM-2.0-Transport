@@ -91,6 +91,7 @@ def test_party_type_and_document_kind_quick_filters(admin, catalog, db):
         Counterparty(type='Физическое лицо', id='CP-000002', name='Физлицо', last_name='Тестов', first_name='Тест'),
         DocumentKind(id='DOC-KIND-000001', name='СТС', applicable_object_types=['VEH']),
         DocumentKind(id='DOC-KIND-000002', name='Реквизиты', applicable_object_types=['CP', 'ORG']),
+        DocumentKind(id='DOC-KIND-000003', name='Основание договора', applicable_object_types=['CONTRACT']),
     ])
     db.commit()
     cp = admin.get('/api/arm2/counterparties/search', params={'party_type': 'Физическое лицо', 'inn': 'missing'}).json()
@@ -102,7 +103,10 @@ def test_party_type_and_document_kind_quick_filters(admin, catalog, db):
     assert not types['items'] and types['facets'] == {'all_statuses': 1, 'review': 0, 'confirmed': 1}
     kinds = admin.get('/api/arm2/document-kinds/search?parent=CP').json()
     assert [row['name'] for row in kinds['items']] == ['Реквизиты']
-    assert kinds['facets'] == {'all_parents': 2, 'CP': 1, 'ORG': 1, 'VEH': 1}
+    assert kinds['facets'] == {'all_parents': 3, 'CP': 1, 'ORG': 1, 'VEH': 1, 'CONTRACT': 1}
+    contracts = admin.get('/api/arm2/document-kinds/search?parent=CONTRACT').json()
+    assert [row['name'] for row in contracts['items']] == ['Основание договора']
+    assert contracts['facets'] == kinds['facets']
 
 
 def test_read_permissions_do_not_leak_related_names(client, users, db, catalog):

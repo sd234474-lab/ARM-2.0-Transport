@@ -9,7 +9,7 @@ export const DeletionPermissions = createContext<Can>(() => false);
 
 const endpoint = '/arm2/deletion';
 type ObjectKey = {object_type: ObjectType; object_id: string};
-type Mark = ObjectKey & {name: string; path: string; mark: string | null; version: number};
+type Mark = ObjectKey & {name: string; path: string | null; mark: string | null; version: number};
 type Dependency = {target_id: string; purpose: 'ACTIVE_DOMAIN' | 'OPEN_OPERATION' | 'HISTORY' | 'OWNED' | 'UNKNOWN';
   object_type?: string; object_id?: string; name?: string; path?: string; at?: string;
   blocking: boolean; reason: string; selectable?: Mark};
@@ -55,9 +55,17 @@ function MarkControl({kind, id, version}: {kind: string; id: string; version: nu
 }
 
 const keyOf = (object: ObjectKey) => `${object.object_type}:${object.object_id}`;
-const labelOf = (row: Mark) => row.name === row.object_id ? row.object_id : `${row.name} · ${row.object_id}`;
+const businessLabel = (kind: string) => kind === 'WORK' || kind === 'CONTRACT' || kind.startsWith('CONTRACT-');
+const labelOf = (row: Mark) => businessLabel(row.object_type) ? row.name
+  : row.name === row.object_id ? row.object_id : `${row.name} · ${row.object_id}`;
 const batchLimit = 100;
 const objectTypes: Record<string, string> = {
+  WORK: 'Вид работ',
+  CONTRACT: 'Договор',
+  'CONTRACT-REV': 'Редакция договора', 'CONTRACT-STAGE': 'Этап договора', 'CONTRACT-AREA': 'Договорная территория',
+  'CONTRACT-OP': 'Физический показатель', 'CONTRACT-OP-VALUE': 'Объём работ', 'CONTRACT-RC': 'Расчётная строка',
+  'CONTRACT-ALLOC': 'Передача работ', 'CONTRACT-CELL-VER': 'Распределение по клеткам',
+  'CONTRACT-CELL-ITEM': 'Клетка в распределении',
   UNIT: 'Единица измерения', 'UNIT-GRP': 'Группа единиц',
   TERR: 'Территория', CELL: 'Клетка',
   VEH: 'Машина', TYPE: 'Тип техники', CP: 'Контрагент', ORG: 'Организация', CPREP: 'Представитель контрагента',
@@ -265,8 +273,8 @@ export default function Deletion() {
             <td><input type="checkbox" aria-label={`Выбрать ${labelOf(row)}`} checked={included}
               disabled={busy || (selection.length >= batchLimit && !included)}
               onChange={event => change(row, event.target.checked)}/></td>
-            <td><Link to={row.path} target="_blank" rel="noopener noreferrer">{row.name}</Link>
-              <small>{objectTypes[row.object_type]}{row.name !== row.object_id && ` · ${row.object_id}`}</small></td>
+            <td>{row.path ? <Link to={row.path} target="_blank" rel="noopener noreferrer">{row.name}</Link> : row.name}
+              <small>{objectTypes[row.object_type]}{!businessLabel(row.object_type) && row.name !== row.object_id && ` · ${row.object_id}`}</small></td>
             <td>{included && (!wasChecked ? 'Ожидает проверки' : unresolved
               ? <strong className="arm2-deletion-blocked">Требуют решения · {unresolved}</strong>
               : checked?.fresh ? 'Блокирующих связей нет' : 'Перепроверьте набор')}</td>

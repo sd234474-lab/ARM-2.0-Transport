@@ -18,8 +18,9 @@ import { PartyPicker } from './Selectors';
 interface Scope {parentType: DocumentParent; parentId: string; can: Can}
 const endpoint = (type: DocumentParent, id: string) => `/arm2/${type.toLowerCase()}/${encodeURIComponent(id)}/documents`;
 const parentLink = (type: DocumentParent, id: string) => `/arm2/${type.toLowerCase()}/${encodeURIComponent(id)}?tab=documents`;
-const view = ({parentType, can}: Pick<Scope, 'parentType' | 'can'>) => can(catalogs[parentType].permission + '_view') && can('arm2_document_view');
-const edit = (scope: Pick<Scope, 'parentType' | 'can'>) => view(scope) && scope.can(catalogs[scope.parentType].permission + '_edit') && scope.can('arm2_document_edit');
+const documentParentCatalog = {...catalogs, CONTRACT: {path: '/arm2/contract', permission: 'arm2_contract'}};
+const view = ({parentType, can}: Pick<Scope, 'parentType' | 'can'>) => can(documentParentCatalog[parentType].permission + '_view') && can('arm2_document_view');
+const edit = (scope: Pick<Scope, 'parentType' | 'can'>) => view(scope) && scope.can(documentParentCatalog[scope.parentType].permission + '_edit') && scope.can('arm2_document_edit');
 const previewOriginal = (path: string, revisionId: string, file: Pick<DocumentFile, 'id' | 'original_upload_name' | 'download_name'>) =>
   openFilePreview(`${path}/revisions/${revisionId}/files/${file.id}/preview`, file.download_name ?? file.original_upload_name);
 
@@ -242,7 +243,7 @@ export function DocumentRoute({parentType, can}: {parentType: DocumentParent; ca
 function DocumentLoader({id, ...scope}: Scope & {id: string}) {
   const path = endpoint(scope.parentType, scope.parentId), back = parentLink(scope.parentType, scope.parentId);
   const result = useLoad(async signal => ({
-    parent: await api<RecordData>(`${catalogs[scope.parentType].path}/${encodeURIComponent(scope.parentId)}`, 'GET', undefined, signal),
+    parent: await api<RecordData>(`${documentParentCatalog[scope.parentType].path}/${encodeURIComponent(scope.parentId)}`, 'GET', undefined, signal),
     document: id === 'new' ? undefined : await api<DocumentRecord>(path + '/' + encodeURIComponent(id), 'GET', undefined, signal),
   }), [path, id]);
   return <><ErrorMessage error={result.error} retry={result.reload}/>{result.loading && <p role="status">Открываем документ…</p>}{result.data ? <DocumentForm {...scope} parent={result.data.parent} initial={result.data.document}/> : <Link to={back}>← К документам родителя</Link>}</>;
@@ -273,7 +274,7 @@ function KindPicker({path, value, change, can}: {path: string; value: string; ch
 
 function ParentPicker({scope,value,change}:{scope:Scope;value:string;change:(id:string)=>void}) {
   const [q,setQ]=useState(''),[offset,setOffset]=useState(0);
-  const result=useLoad(signal=>searchPage(catalogs[scope.parentType].path,new URLSearchParams({q,limit:'100',offset:String(offset)}),signal),[scope.parentType,q,offset]);
+  const result=useLoad(signal=>searchPage(documentParentCatalog[scope.parentType].path,new URLSearchParams({q,limit:'100',offset:String(offset)}),signal),[scope.parentType,q,offset]);
   return <section aria-label="Выбор нового родителя"><label className="arm2-field">Поиск получателя<input value={q} maxLength={200} onChange={event=>{setQ(event.target.value);setOffset(0);}}/></label><ErrorMessage error={result.error} retry={result.reload}/><label className="arm2-field">Новый родитель *<select value={value} onChange={event=>change(event.target.value)}><option value="">Выберите получателя</option>{value && !result.data?.items.some(row=>row.id===value) && <option value={value}>{value}</option>}{result.data?.items.filter(row=>row.id!==scope.parentId).map(row=><option key={row.id} value={row.id}>{row.name} · {row.id}</option>)}</select></label>{result.data && <Pagination offset={offset} count={result.data.items.length} change={setOffset}/>}</section>;
 }
 

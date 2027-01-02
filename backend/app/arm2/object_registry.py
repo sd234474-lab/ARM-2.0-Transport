@@ -394,8 +394,8 @@ OBJECT_REGISTRY.register(ObjectDefinition("APPROVAL-ITEM", "APPROVAL-ITEM", DECI
     {**DECISION_FIELDS, "version": FieldSpec((int,))}, edit_permission=Permission.ARM2_VEH_EDIT))
 
 
-UNIT_FIELDS = {key: FieldSpec((str,)) for key in ("name", "symbol", "group_id", "factor")}
-UNIT_GROUP_FIELDS = {key: FieldSpec((str,)) for key in ("name", "base_unit_id")}
+UNIT_FIELDS = {key: FieldSpec((str,)) for key in ("name", "symbol", "group_id", "factor", "archive_state")}
+UNIT_GROUP_FIELDS = {key: FieldSpec((str,)) for key in ("name", "base_unit_id", "archive_state")}
 for unit_kind, fields in (("UNIT", UNIT_FIELDS), ("UNIT-GRP", UNIT_GROUP_FIELDS)):
     OBJECT_REGISTRY.register(ObjectDefinition(
         unit_kind, unit_kind, fields, {**fields, "version": FieldSpec((int,))},
@@ -421,6 +421,17 @@ for geography_kind, timelines in (("TERR", ("district",)), ("CELL", ("territory"
          "version": FieldSpec((int,)), **{name + "_timeline": FieldSpec((list,)) for name in timelines}},
         edit_permission=Permission.ARM2_TERR_EDIT,
     ))
+
+
+WORK_FIELDS = {
+    "name": FieldSpec((str,)), "archive_state": FieldSpec((str,)),
+    **{key: FieldSpec((str,), nullable=True) for key in ("short_name", "description", "unit_id", "parent_id")},
+    "metka_work_type_id": FieldSpec((int,), nullable=True),
+}
+OBJECT_REGISTRY.register(ObjectDefinition(
+    "WORK", "WORK", WORK_FIELDS, {**WORK_FIELDS, "version": FieldSpec((int,))},
+    edit_permission=Permission.ARM2_WORK_EDIT,
+))
 
 
 def initialize_object_adapters() -> ObjectRegistry:
@@ -453,4 +464,15 @@ def initialize_object_adapters() -> ObjectRegistry:
     from app.arm2.territory_store import register_territory_adapters
 
     register_territory_adapters(OBJECT_REGISTRY)
+    from app.arm2.work_store import register_work_adapter
+
+    register_work_adapter(OBJECT_REGISTRY)
+    from app.arm2.contract_store import register_contract_adapters
+
+    register_contract_adapters(OBJECT_REGISTRY)
     return OBJECT_REGISTRY
+
+
+from app.arm2.contract_schema import register_contract_definitions  # noqa: E402
+
+register_contract_definitions(OBJECT_REGISTRY)

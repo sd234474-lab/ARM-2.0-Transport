@@ -216,7 +216,7 @@ def test_database_constraints_reject_orphans_cross_group_and_mutation(directory)
     assert db.get(Unit, extra["id"]).coefficient == 10000
 
 
-def test_deletion_requires_complete_set_and_ids_are_never_reused(directory):
+def test_deletion_protects_measurement_membership_even_for_complete_set(directory):
     client, _ = directory
     created = group(client)
     group_id, base_id = created["id"], created["base_unit_id"]
@@ -229,13 +229,15 @@ def test_deletion_requires_complete_set_and_ids_are_never_reused(directory):
         assert not blocked["can_execute"]
         assert execute(client, blocked["id"]).status_code == 409
     complete = preview(client, *targets)
-    assert complete["can_execute"]
-    ok(execute(client, complete["id"]))
-    assert client.get(f"{GROUPS}/{group_id}").status_code == 404
+    assert not complete["can_execute"]
+    assert execute(client, complete["id"]).status_code == 409
+    assert ok(client.get(f"{GROUPS}/{group_id}"))["base_unit_id"] == base_id
     for target in targets:
         kind, identifier = target
-        assert ok(client.get(f"/api/arm2/history/{kind}/{identifier}"))[0]["operation"] == "DELETED"
-    assert client.get(f"{UNITS}/{base_id}").status_code == 404
-    assert client.get(f"{UNITS}/{extra_id}").status_code == 404
+        assert [event["operation"] for event in ok(client.get(f"/api/arm2/history/{kind}/{identifier}"))] == [
+            "MARKED", "CREATED",
+        ]
+    assert ok(client.get(f"{UNITS}/{base_id}"))["group_id"] == group_id
+    assert ok(client.get(f"{UNITS}/{extra_id}"))["group_id"] == group_id
     next_group = group(client)
     assert next_group["id"] > group_id and next_group["base_unit_id"] > extra_id

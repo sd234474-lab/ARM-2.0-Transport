@@ -3,6 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.arm2.document_kind_models import DocumentKind
+from app.arm2.document_parents import PARENT_TYPES
 from app.arm2.ids import next_id
 from app.arm2.object_registry import OBJECT_REGISTRY
 from app.arm2.object_save import (
@@ -24,9 +25,9 @@ class _DocumentKindAdapter:
         if not name:
             raise ValueError("Document kind name must not be empty")
         parents = values["applicable_object_types"]
-        connected = ("CP", "ORG", "VEH")
+        connected = PARENT_TYPES
         if not parents or any(type(parent) is not str or parent not in connected for parent in parents):
-            raise ValueError("Document kind parents must be a nonempty list drawn from CP, ORG, VEH")
+            raise ValueError("Выберите допустимые родительские карточки документов")
         if len(set(parents)) != len(parents):
             raise ValueError("Document kind parents must not contain duplicates")
         maximum = values["max_current_documents"]

@@ -8,7 +8,9 @@ from app.schemas import StrictModel
 PositiveVersion = Annotated[int, Field(strict=True, gt=0)]
 RawReference = Annotated[str, StringConstraints(strip_whitespace=False)]
 HistoryObjectType = Literal["TYPE", "VEH", "CP", "ORG", "CPREP", "ORGREP", "DOC-KIND", "DOCUMENT",
-                            "APPROVAL", "APPROVAL-ITEM", "UNIT", "UNIT-GRP", "TERR", "CELL"]
+                            "APPROVAL", "APPROVAL-ITEM", "UNIT", "UNIT-GRP", "TERR", "CELL", "WORK", "CONTRACT",
+                            "CONTRACT-REV", "CONTRACT-STAGE", "CONTRACT-AREA", "CONTRACT-OP", "CONTRACT-OP-VALUE",
+                            "CONTRACT-RC", "CONTRACT-ALLOC", "CONTRACT-CELL-VER", "CONTRACT-CELL-ITEM"]
 
 
 class DocumentCreate(StrictModel):
@@ -28,7 +30,7 @@ class DocumentUpdate(StrictModel):
 class DocumentResponse(StrictModel):
     model_config = ConfigDict(str_strip_whitespace=False)
     id: str
-    parent_type: Literal["CP", "ORG", "VEH"]
+    parent_type: Literal["CP", "ORG", "VEH", "CONTRACT"]
     parent_id: str
     kind_ref: str
     kind_name: str
@@ -53,7 +55,7 @@ class DocumentListResponse(DocumentResponse):
 class DocumentOperation(StrictModel):
     expected_version: PositiveVersion
     kind_ref: RawReference | None = None
-    target_type: Literal["CP", "ORG", "VEH"] | None = None
+    target_type: Literal["CP", "ORG", "VEH", "CONTRACT"] | None = None
     target_id: RawReference | None = None
 
 

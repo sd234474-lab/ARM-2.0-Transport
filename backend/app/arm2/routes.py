@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.arm2.approval_routes import router as approval_router
 from app.arm2.background_operations import operation_lifespan
 from app.arm2.bulk_routes import router as bulk_router
+from app.arm2.contract_routes import router as contract_router
 from app.arm2.counterparty_models import Counterparty
 from app.arm2.counterparty_rules import counterparty_response
 from app.arm2.counterparty_store import create_counterparty, update_counterparty
@@ -21,7 +22,7 @@ from app.arm2.document_kind_store import create_document_kind, update_document_k
 from app.arm2.document_models import Document
 from app.arm2.document_routes import router as document_router
 from app.arm2.document_store import parent_access
-from app.arm2.history_models import HistoryEvent
+from app.arm2.history_models import CONTRACT_HISTORY_TYPES, HistoryEvent
 from app.arm2.http_errors import CONTROLLED_ERRORS, controlled_error, rollback
 from app.arm2.object_registry import OBJECT_REGISTRY, ObjectRegistryError
 from app.arm2.object_save import (
@@ -75,6 +76,7 @@ from app.arm2.vehicle_models import Vehicle
 from app.arm2.vehicle_store import create_vehicle, set_operational_owner, update_vehicle
 from app.arm2.vehicle_type_models import VehicleType
 from app.arm2.vehicle_type_store import create_vehicle_type, update_vehicle_type
+from app.arm2.work_routes import router as work_router
 from app.auth import CurrentUser, Db, check_permission, require_permission
 from app.models import User
 from app.permissions import Permission
@@ -96,6 +98,8 @@ router.include_router(document_router)
 router.include_router(approval_router)
 router.include_router(unit_router)
 router.include_router(territory_router)
+router.include_router(work_router)
+router.include_router(contract_router)
 Arm2TypeViewer = Annotated[
     User,
     Depends(require_permission(Permission.ARM2_TYPE_VIEW)),
@@ -145,6 +149,8 @@ _HISTORY_VIEW_PERMISSIONS = {
     "UNIT-GRP": Permission.ARM2_UNIT_VIEW,
     "TERR": Permission.ARM2_TERR_VIEW,
     "CELL": Permission.ARM2_TERR_VIEW,
+    "WORK": Permission.ARM2_WORK_VIEW,
+    **dict.fromkeys(CONTRACT_HISTORY_TYPES, Permission.ARM2_CONTRACT_VIEW),
     "APPROVAL": Permission.ARM2_VEH_VIEW,
     "APPROVAL-ITEM": Permission.ARM2_VEH_VIEW,
     "DOCUMENT": Permission.ARM2_DOCUMENT_VIEW,
@@ -871,7 +877,7 @@ def list_object_history(
 
 
 @router.get("/history/{object_type}/{object_id}/document-moves", response_model=list[HistoryEventDetail])
-def list_related_document_moves(object_type: Literal["CP", "ORG", "VEH"], object_id: str,
+def list_related_document_moves(object_type: Literal["CP", "ORG", "VEH", "CONTRACT"], object_id: str,
                                 db: Db, user: CurrentUser, limit: Limit = 100, offset: Offset = 0):
     try:
         parent_access(db, user, object_type, object_id)

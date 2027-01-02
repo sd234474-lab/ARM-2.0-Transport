@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session
 
 from app.arm2.approval_models import ApprovalAttempt, ApprovalDecision, ApprovalRequest
 from app.arm2.bulk_models import BulkReceipt, BulkSession
+from app.arm2.contract_models import Contract
+from app.arm2.contract_schema import MODELS as CONTRACT_MODELS
 from app.arm2.counterparty_models import Counterparty
 from app.arm2.document_file_models import (
     DocumentFile,
@@ -62,8 +64,17 @@ from app.arm2.territory_models import (
 from app.arm2.unit_models import Unit, UnitGroup
 from app.arm2.vehicle_models import Vehicle
 from app.arm2.vehicle_type_models import VehicleType
+from app.arm2.work_models import Work
 
+_CONTRACT_REMOVAL_ORDER = {
+    "CONTRACT": 130, "CONTRACT-REV": 65, "CONTRACT-STAGE": 60, "CONTRACT-AREA": 60,
+    "CONTRACT-OP": 50, "CONTRACT-OP-VALUE": 25, "CONTRACT-RC": 40,
+    "CONTRACT-ALLOC": 20, "CONTRACT-CELL-VER": 35, "CONTRACT-CELL-ITEM": 10,
+}
 OBJECT_REGISTRY.register_deletion({
+    "WORK": DeletionType(Work, 105, collection="/arm2/works"),
+    **{kind: DeletionType(model, _CONTRACT_REMOVAL_ORDER[kind], collection="/arm2/contract")
+       for kind, model in CONTRACT_MODELS.items()},
     "TERR": DeletionType(Territory, 120, collection="/arm2/territories"),
     "CELL": DeletionType(Cell, 110, collection="/arm2/territories"),
     "UNIT": DeletionType(Unit, 110, collection="/arm2/units"),
@@ -157,6 +168,7 @@ class Purpose(StrEnum):
     OPEN_OPERATION = "OPEN_OPERATION"
     HISTORY = "HISTORY"
     OWNED = "OWNED"
+    PROTECTED_DOMAIN = "PROTECTED_DOMAIN"
     UNKNOWN = "UNKNOWN"
 
 
@@ -211,7 +223,30 @@ def fk(source, fields, target, target_fields="id", *, purpose=Purpose.ACTIVE_DOM
     return ReferencePolicy(source, purpose, target, tuple(fields.split()), tuple(target_fields.split()))
 
 
+def _contract_keys():
+    # Register only declared FKs of the geography consumers introduced by this
+    # slice. Runtime discovery still compares against the actual FK signature.
+    from app.arm2 import contract_models as contracts
+
+    sources = (
+        Work, *CONTRACT_MODELS.values(), contracts.StageTerms, contracts.AreaTerms, contracts.RateTerms,
+        contracts.RateOperand, contracts.AllocationTerms, contracts.CellVersionBasis,
+    )
+    targets = {policy.model.__tablename__: policy.model for policy in OBJECT_REGISTRY.deletion_definitions().values()}
+    targets.update({DocumentRevision.__tablename__: DocumentRevision})
+    for source in sources:
+        for constraint in source.__table__.foreign_key_constraints:
+            target = targets.get(constraint.elements[0].target_fullname.rsplit(".", 1)[0])
+            if target is not None:
+                yield ReferencePolicy(
+                    source, Purpose.PROTECTED_DOMAIN, target,
+                    tuple(column.name for column in constraint.columns),
+                    tuple(element.target_fullname.rsplit(".", 1)[1] for element in constraint.elements),
+                )
+
+
 PHYSICAL = (
+    *_contract_keys(),
     fk(CellTerritoryPeriod, "cell_id", Cell, purpose=Purpose.OWNED),
     fk(CellTerritoryPeriod, "territory_id", Territory, purpose=Purpose.OWNED),
     fk(CellWialonPeriod, "cell_id", Cell, purpose=Purpose.OWNED),
@@ -229,6 +264,7 @@ PHYSICAL = (
     fk(Document, "_cp", Counterparty),
     fk(Document, "_org", Organization),
     fk(Document, "_veh", Vehicle),
+    fk(Document, "_contract", Contract, purpose=Purpose.PROTECTED_DOMAIN),
     fk(Document, "current_revision_id id", DocumentRevision, "id document_id", purpose=Purpose.OWNED),
     fk(Vehicle, "calibration_document_id", Document),
     fk(Vehicle, "calibration_revision_id", DocumentRevision),
@@ -237,6 +273,7 @@ PHYSICAL = (
     fk(DocumentFile, "document_id", Document, purpose=Purpose.OWNED),
     fk(DocumentFile, "process_id", ApprovalRequest, purpose=Purpose.OWNED),
     fk(DocumentRevisionContext, "revision_id document_id", DocumentRevision, "id document_id", purpose=Purpose.OWNED),
+    fk(DocumentRevisionContext, "_contract", Contract, purpose=Purpose.PROTECTED_DOMAIN),
     fk(RevisionFile, "revision_id document_id", DocumentRevision, "id document_id", purpose=Purpose.OWNED),
     fk(RevisionFile, "file_id document_id", DocumentFile, "id document_id", purpose=Purpose.OWNED),
     fk(DocumentFileCorrection, "file_id document_id", DocumentFile, "id document_id", purpose=Purpose.OWNED),
@@ -409,6 +446,13 @@ def card_path(kind, row):
         return f"{base}/{row.parent_id}/representatives/{row.id}"
     if kind == "APPROVAL-ITEM":
         return f"{base}/{row.request_id}#{row.id}"
+    if kind.startswith("CONTRACT-"):
+        if kind == "CONTRACT-CELL-ITEM":
+            return None
+        section = {"CONTRACT-REV": "revisions", "CONTRACT-STAGE": "stages", "CONTRACT-AREA": "areas",
+                   "CONTRACT-OP": "quantities", "CONTRACT-OP-VALUE": "quantities", "CONTRACT-RC": "rates",
+                   "CONTRACT-ALLOC": "links", "CONTRACT-CELL-VER": "quantities"}[kind]
+        return f"{base}/{row.contract_id}?tab={section}"
     return f"{base}/{row.id}"
 
 
@@ -508,7 +552,7 @@ def incoming_foreign_keys(db, targets, models):
                 predicate = columns[0].in_([key[0] for key in referenced_rows])
             else:
                 predicate = tuple_(*columns).in_(list(referenced_rows))
-            field = "parent_id" if columns[0].name in {"_cp", "_org", "_veh"} else columns[0].name
+            field = "parent_id" if columns[0].name in {"_cp", "_org", "_veh", "_contract"} else columns[0].name
             for row in db.scalars(select(model).where(predicate)):
                 key = tuple(getattr(row, col.key) for col in columns)
                 yield IncomingReference(policy, row, referenced_rows[key], field)
