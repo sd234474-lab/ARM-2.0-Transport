@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import aliased
 
-from app.arm2 import contract_cells
+from app.arm2 import contract_cells, contract_matrix
 from app.arm2 import contract_store as store
 from app.arm2.contract_calc import Period, applicable_period, exact
 from app.arm2.contract_models import (
@@ -456,6 +456,22 @@ def _section_data(db, user, contract, revision, section, offset):
                           method=row.method)
         data.append(record)
     return {"items": data, "matched": len(rows)}
+
+
+@router.get("/{identifier}/revisions/{revision_id}/matrix")
+def op_matrix(identifier: str, revision_id: str, db: Db, user: Viewer, day: date | None = None):
+    return translated(db, lambda: contract_matrix.matrix(
+        db, user, store.get(db, "CONTRACT", identifier), _revision(db, identifier, revision_id), day,
+    ))
+
+
+@router.get("/{identifier}/revisions/{revision_id}/matrix/{value_id}/{view}")
+def op_details(identifier: str, revision_id: str, value_id: str, view: Literal["rates", "cells"],
+               day: date, db: Db, user: Viewer, version_id: str | None = None):
+    return translated(db, lambda: contract_matrix.expand(
+        db, user, store.get(db, "CONTRACT", identifier), _revision(db, identifier, revision_id),
+        day, value_id, view, version_id,
+    ))
 
 
 @router.get("/{identifier}/revisions/{revision_id}/conditions/{section}")

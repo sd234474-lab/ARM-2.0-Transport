@@ -85,6 +85,7 @@ def test_contract_card_document_parent_and_access(directory):
     assert ok(client.get(path + "/documents/" + doc["id"]))["id"] == doc["id"]
     login_as(client, "no-units")
     assert client.get(path).status_code == 403
+    assert client.get(path + "/revisions/CONTRACT-REV-000001/matrix").status_code == 403
     assert client.get(path + "/documents/" + doc["id"]).status_code == 403
 
 
@@ -203,6 +204,27 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
         "contract_version": split["contract_version"], "expected_version": split["version"]["version"]}))
     assert confirmed["version"]["state"] == "APPROVED"
     assert confirmed["remaining"] == {"numerator": "0", "denominator": "1"}
+    matrix = rev_path + "/matrix"
+    view = ok(client.get(matrix))
+    entry = view["rows"][0]["values"][view["areas"][0]["id"]]
+    assert entry["id"] == amount["id"] and entry["value"] == "5.5"
+    link = matrix + "/" + entry["id"]
+    when = "?day=2026-01-15"
+    assert client.get(link + "/cells?day=2026-02-01").status_code == 404
+    assert client.get(link + "/cells" + when + "&version_id=other").status_code == 404
+    with monkeypatch.context() as patch:
+        patch.setattr("app.arm2.contract_matrix.has_permission", lambda *_: False)
+        assert ok(client.get(matrix))["rows"][0]["unit"] is None
+        for tab in ("rates", "cells"):
+            assert client.get(link + "/" + tab + when).status_code == 403
+    distribution = ok(client.get(link + "/cells" + when))
+    assert distribution["selected"] == split["version"]["id"]
+    assert distribution["versions"][0]["current"]
+    assert distribution["remaining"] == "0" and distribution["allocated"] == "11/2"
+    assert distribution["items"] == [{"name": name, "volume": "11/4", "share": "1/2"}
+                                     for name in ("Клетка А", "Клетка Б")]
+    linked = ok(client.get(link + "/rates" + when))
+    assert len(linked) == 1 and linked[0]["position"] == "2" and linked[0]["contribution"] == "11/2"
     breakdown = rev_path + f"/rates/{cell_rate['rc_id']}/breakdown"
     parameters = {"day": "2026-01-15", "calculation_date": "2026-01-31"}
     area_parts = ok(client.get(breakdown, params={**parameters, "level": "AREA"}))
@@ -228,6 +250,8 @@ def test_municipal_revision_preview_approval_and_replay(directory, monkeypatch, 
     sub_rev = ok(client.post(sub_path + "/revisions", json={**revision_body, "signed_amount": "4.50",
         "basis_document_id": sub_doc["id"], "basis_document_revision_id": sub_basis["id"]}), 201)["revision"]
     sub_rev_path = sub_path + "/revisions/" + sub_rev["id"]
+    assert client.get(link.replace(rev_path, sub_rev_path) + "/cells" + when).status_code == 404
+    assert ok(client.get(sub_rev_path + "/matrix"))["rows"] == []
     sub_stage = ok(client.post(sub_rev_path + "/conditions", json={"contract_version": 2, "expected_version": 1,
         "group": "stages", "identity": {"number": "1", "name": "Январь"},
         "values": {**dates, "approved_amount": "4.50"}}), 201)["condition"]

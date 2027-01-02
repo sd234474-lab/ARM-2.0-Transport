@@ -3,7 +3,7 @@ import {act} from 'react';
 import {createRoot} from 'react-dom/client';
 import {MemoryRouter, Route, Routes} from 'react-router-dom';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
-import {api} from '../api';
+import {api, ApiError} from '../api';
 import Workspace from './Workspace';
 
 vi.mock('../api', async load => ({...await load<typeof import('../api')>(), api: vi.fn()}));
@@ -95,4 +95,104 @@ it('shows preview without granting the view-only operator approval or editing', 
   expect(host.textContent).toContain('Расчётная сумма12.50');
   expect(host.textContent).not.toContain('Утвердить редакцию');
   expect(host.textContent).not.toContain('Изменить реквизиты');
+});
+
+const quantities = revisionPath + '/matrix';
+const value = (id: string, value: string | null) => ({id, value, from: '2026-01-01', to: '2026-02-01'});
+const model = {
+  day: '2026-01-01', contract: contract.number,
+  areas: [{id: 'a', name: 'Участок А'}, {id: 'b', name: 'Участок Б'}, {id: 'c', name: 'Участок В'}],
+  rows: [
+    {position: '1', name: 'Площадь', unit: 'м²', values: {a: value('v1', '1234.1'), b: value('v2', '0.2'), c: value('v3', '0')}},
+    {position: '2', name: 'Длина', unit: 'м', values: {a: value('v4', null)}},
+  ],
+};
+async function openMatrix(respond: (route: string) => unknown) {
+  vi.mocked(api).mockImplementation(async route => {
+    if (route === path) return contract;
+    if (route === path + '/revisions') return [{...revision, state: 'APPROVED'}];
+    if (route === quantities + '?day=2026-01-01') return model;
+    return respond(route);
+  });
+  await mount(path + '?tab=quantities', ['arm2_contract_view']);
+}
+const cells = () => [...host.querySelectorAll<HTMLButtonElement>('.op-scroll td button')];
+const panel = () => host.querySelector<HTMLElement>('.op-layout aside')!;
+const texts = () => cells().map(b => b.textContent?.replace(/\s/g, ''));
+
+it('filters exact decimal totals, separates zero from absence and retains the grid context', async () => {
+  await openMatrix(() => { throw Error('Unexpected detail'); });
+  expect(api).toHaveBeenCalledTimes(3);
+  expect(texts()).toEqual(['1234,1', '0,2', '0', '1234,3', '—', '—', '—', '—']);
+  await act(async () => cells()[4].click());
+  expect(panel().textContent).toContain('Нет значения');
+  expect(api).toHaveBeenCalledTimes(3);
+  await click('Закрыть');
+  const search = host.querySelector<HTMLInputElement>('.op-controls input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(search, 'площ');
+    search.dispatchEvent(new Event('input', {bubbles: true}));
+    host.querySelectorAll<HTMLInputElement>('.op-controls input[type=checkbox]')[1].click();
+  });
+  expect(texts()).toEqual(['1234,1', '0', '1234,1', '1234,3']);
+  const button = cells()[2];
+  const scroll = host.querySelector<HTMLElement>('.op-scroll')!;
+  scroll.scrollLeft = 125;
+  button.focus();
+  expect(button.type).toBe('button');
+  // Keyboard activation of a native button produces a click without a pointer.
+  await act(async () => {button.dispatchEvent(new MouseEvent('click', {detail: 0, bubbles: true}));});
+  expect(panel().parentElement).toBe(scroll.parentElement);
+  expect(panel().textContent).not.toContain('Участок Б');
+  expect(document.activeElement).toBe(panel());
+  await act(async () => {panel().dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));});
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  expect(document.activeElement).toBe(button);
+  expect(scroll.scrollLeft).toBe(125);
+  expect(search.value).toBe('площ');
+  await click('Сбросить');
+  expect(texts()).toHaveLength(8);
+});
+
+it('switches historical projections and price positions without leaking data to a neighbouring cell', async () => {
+  await openMatrix(route => {
+    if (route.includes('/v2/')) return {versions: []};
+    if (route.includes('/v1/rates')) return [{stage: 'Этап 2', position: '17', factor: '1/2', contribution: '12341/20',
+      unit: 'м²', name: 'Зимняя уборка', method: 'WEIGHTED_SUM_OP', volume: '1235', formula: [],
+      from: '2026-01-01', to: '2026-02-01', multiple: '2', basis: '617.5', tariff: '2', amount: '2470'}];
+    const past = route.endsWith('&version_id=old');
+    return {selected: past ? 'old' : 'new', versions: ['new', 'old'].map(id => ({
+      id, current: id === 'new', state: id === 'new' ? 'APPROVED' : 'HISTORICAL', certainty: 'REFINED',
+      method: 'SHARES', from: '2026-01-01', to: '2026-02-01',
+    })), items: [{name: past ? 'Прежняя' : 'Север', volume: '12341/20', share: '1/2'}],
+    allocated: '12341/20', remaining: '12341/20', complete: false};
+  });
+  await act(async () => cells()[0].click());
+  expect(panel().textContent).toContain('Север');
+  expect(panel().textContent).toContain('31.01.2026');
+  expect(panel().textContent).toContain('Остаток 617,05');
+  const select = panel().querySelector('select')!;
+  await act(async () => {select.value = 'old'; select.dispatchEvent(new Event('change', {bubbles: true}));});
+  expect(panel().textContent).toContain('Прежняя');
+  await click('В расчёте цены');
+  expect(panel().textContent).toContain('× 0,5 = 617,05');
+  panel().querySelector('summary')!.click();
+  expect(panel().querySelector('details')!.open).toBe(true);
+  await click('Назад к объёму');
+  expect(panel().querySelector('details')!.open).toBe(false);
+  await act(async () => cells()[1].click());
+  expect(panel().textContent).toContain('Распределение не задано');
+  expect(panel().textContent).not.toMatch(/Север|Прежняя|Зимняя/);
+});
+
+it('offers retry on failure and distinguishes forbidden cell data', async () => {
+  let first = true;
+  await openMatrix(() => {
+    if (first) {first = false; throw new ApiError(503, 'Недоступно');}
+    throw new ApiError(403, 'Отказ');
+  });
+  await act(async () => cells()[0].click());
+  await click('Повторить');
+  expect(panel().textContent).toContain('Нет доступа');
+  expect(panel().textContent).not.toContain('не задано');
 });

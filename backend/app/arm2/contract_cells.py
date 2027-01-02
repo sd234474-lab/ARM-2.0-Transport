@@ -101,7 +101,7 @@ def projection(db, contract, version):
     if quantities.keys() - cells or (complete and quantities.keys() != cells):
         raise ValueError("Проверьте соответствие клеток составу территории и заявленному охвату")
     output, rest = distribute(basis, quantities, version.method, complete, eligible_cells=len(cells))
-    return {"basis": basis, "remaining": rest, "items": output, "complete": complete}
+    return {"basis": basis, "remaining": rest, "items": output, "complete": complete, "eligible_count": len(cells)}
 
 
 def _area_scopes(db, versions):
